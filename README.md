@@ -130,49 +130,6 @@ the same vehicles with no orders: 0.1 ms in both builds, so nearly all of each f
 Per driven vehicle that is about 0.06 ms a tick for the original and 0.09 ms for the fork, and
 the fork's cost grows in step with the number of vehicles. A 60 UPS tick is 16.7 ms.
 
-The first version of the fork was far worse (5.5 ms for 30 tanks, 16.6 ms for 60, growing with
-the square of the count). Three things fixed it: each vehicle's position and heading are read
-from the game once a tick and shared; the search for nearby vehicles is done once per surface
-instead of once per vehicle; and a tank no longer plans round its own brakes, which need 35
-tiles to stop it, so it watches about 20 tiles around itself instead of 50.
-
-## Known limits, and what has not been tested
-
-- **Nobody has watched it in the game yet.** Everything above is measured headless.
-- **Orders were given through the remote call, not by a player.** A player's group order goes
-  through the mod's formation and group-launch code, which these tests do not reach. The first
-  thing to try in the game is the scenario from the video.
-- **Oncoming traffic** is passed on hull width when it is driving straight past (courses
-  within about 35 degrees of opposite), which needs lanes at least 3.2 tiles apart for tanks.
-  Closer than that, or meeting at more of an angle, a vehicle still wants a full turning
-  circle clear and swerves. An earlier version always did, and two columns in neighbouring
-  lanes wove round each other.
-- **Steering still makes small corrections.** Counting reversals of turn direction within four
-  ticks, the fork is lower than 2.1.61 where 2.1.61 jams and higher where it does not: 62
-  against 30 with twelve tanks, 238 against 0 with thirty (where upstream's tanks drive dead
-  straight and then sit stuck). In the fork nearly all of it happens while tanks thread into
-  a block that is already half parked. The teleport jitter is gone; whether a dense arrival
-  looks wobbly is unverified by eye.
-- **A slot in the middle of a block that is already parked** can be out of reach: the gap
-  between two parked tanks is just wide enough, and a late arrival does not always find it. It
-  then asks the mod's pathfinder, which wants two clear tiles either side and finds nothing,
-  and the order ends with "No space at target!" (2 of 12 in the twelve-tank test).
-- **In a dense arrival** some vehicles park a tile or two short of their exact slot rather than
-  shuffle for it.
-- **A vehicle wedged** against another, unable to turn or go forward, backs straight out if
-  there is room behind it. If there is not, after a few seconds its order ends with "No space
-  at target!".
-- **Scenery.** A swerve checks the ground it is heading for when it starts and every ten ticks
-  after, but braking only looks at vehicles. Steering still does not check a turn against rocks
-  and buildings, as upstream does not: a hull turned into one is pinned until the mod's rescue
-  pulls it off.
-- **Convoy mode** gives a result identical to upstream, which shows it is not broken, not that
-  separation does anything inside a convoy (members follow the convoy's own spacing).
-- **Patrol** is untested.
-- **The setting, when off,** means no separation of any kind: the old pushes are removed, not
-  kept as a fallback.
-- Only ground cars and tanks take part. Spidertrons and aircraft are left alone, as upstream.
-
 ## Running the tests
 
 ```bash
