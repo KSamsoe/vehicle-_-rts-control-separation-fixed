@@ -167,3 +167,9 @@ Moving a save over from the original:
 
 The version is 2.1.6100 because it began as a drop-in replacement under the original's name
 and had to outrank it. Under its own name any version would do.
+
+## Licence
+
+MIT, the same as the original. The first copyright line in `LICENSE` is the original mod's notice
+exactly as its authors (dorfl and Pi-C) wrote it, without a name; the second covers the separation
+changes, the test harness and these notes. The mod folder keeps the original's own licence file.
