@@ -28,9 +28,9 @@ local TWO_PI = 2 * math.pi
 local INF = math.huge
 
 -- Tuning. Distances in tiles, times in ticks, speeds in tiles per tick.
-local MARGIN = 0.45            -- space kept beyond touching distance when steering round
-local RELEASE_MARGIN = 0.5     -- extra clearance the straight path needs before a swerve ends
-local CONTACT_MARGIN = 0.1     -- this close to touching distance counts as touching, for braking
+local MARGIN = 0.7             -- space kept beyond touching distance when steering round
+local RELEASE_MARGIN = 0.4     -- extra clearance the straight path needs before a swerve ends
+local CONTACT_MARGIN = 0.3     -- this close to touching distance counts as touching, for braking
 local SCAN_INTERVAL = 6        -- ticks between neighbour searches
 local SCAN_BASE = 12           -- search radius at a standstill
 local SCAN_MAX = 64
@@ -46,6 +46,7 @@ local SETTLE_TICKS = 40        -- held this long by a parked vehicle near the go
 local GIVE_UP_TICKS = 420      -- held this long anywhere: hand over to stuck detection
 local PROBE_TTL = 30           -- how long a "that way is blocked by terrain" answer is trusted
 local CREEP = 0.03             -- below this a speed cap means "stop and wait"
+local SLACK = 0.15             -- clearance a vehicle already inside a margin may give up
 local DEBUG = false
 
 -- Heading changes tried when the path is blocked, smallest first, right before left.
@@ -78,11 +79,26 @@ local function is_flying_or_spider(entity_or_state)
   return AD_vehicle and AD_vehicle.is_flying_or_spider and AD_vehicle.is_flying_or_spider(entity_or_state) or false
 end
 
--- Time until a point moving at (vx, vy) from (px, py) is too close to neighbour n.
--- 0 if it already is and is still closing, INF if it never will be.
+-- Time until a point moving at (vx, vy) from (px, py) is too close to neighbour n: nearer
+-- than touching distance plus `extra`. INF if it never will be.
+--
+-- If we are already nearer than that, the question becomes "does this get us much closer
+-- than we are now": the zone shrinks to a little inside our present distance (see shrink).
+-- That way a vehicle that has ended up close to another can still slide away or along it.
 --
 -- A moving neighbour is a circle (it may turn) that keeps its velocity. A parked one is its
 -- hull, grown by our own turning radius: a box in its own frame.
+local function shrink(extra, clearance)
+  if clearance >= extra then return extra end
+  -- give up at most SLACK of the room we have, but never go inside touching distance
+  -- unless we are already there, and then no deeper
+  local e = clearance - SLACK
+  local floor = clearance - 0.02
+  if floor > 0 then floor = 0 end
+  if e < floor then e = floor end
+  return e
+end
+
 local function time_to_hit(px, py, vx, vy, n, extra)
   if n.parked then
     local rx, ry = px - n.x, py - n.y
@@ -90,11 +106,9 @@ local function time_to_hit(px, py, vx, vy, n, extra)
     local ly = rx * n.fx + ry * n.fy          -- along its hull
     local lvx = vx * n.sx + vy * n.sy
     local lvy = vx * n.fx + vy * n.fy
+    extra = shrink(extra, math.max(math.abs(lx) - n.box_x, math.abs(ly) - n.box_y))
     local ex, ey = n.box_x + extra, n.box_y + extra
-    if math.abs(lx) < ex and math.abs(ly) < ey then
-      if -(lx * lvx + ly * lvy) > 1e-6 then return 0 end
-      return INF
-    end
+    if ex <= 0 or ey <= 0 then return INF end
     local t_in, t_out = -INF, INF
     if math.abs(lvx) < 1e-9 then
       if math.abs(lx) >= ex then return INF end
@@ -119,13 +133,12 @@ local function time_to_hit(px, py, vx, vy, n, extra)
   local dx, dy = n.x - px, n.y - py
   local rvx, rvy = vx - n.vx, vy - n.vy
   local closing = dx * rvx + dy * rvy
-  local reach = n.reach + extra
-  local c = dx * dx + dy * dy - reach * reach
-  if c <= 0 then
-    if closing > 1e-6 then return 0 end
-    return INF
-  end
   if closing <= 0 then return INF end
+  local dist2 = dx * dx + dy * dy
+  extra = shrink(extra, math.sqrt(dist2) - n.reach)
+  local reach = n.reach + extra
+  if reach <= 0 then return INF end
+  local c = dist2 - reach * reach
   local a = rvx * rvx + rvy * rvy
   if a < 1e-10 then return INF end
   local disc = closing * closing - a * c
@@ -418,18 +431,22 @@ return function(driving)
       local run0, who0 = free_run(pos.x, pos.y, wx, wy, eval_speed, list, margin0, need0)
       local blocked = run0 < need0
 
-      -- If the blocker is sitting on the waypoint itself there is nothing to steer round to.
+      -- The blocker may be sitting on the waypoint itself. If that is the last one there is
+      -- nothing to steer round to: drive up and stop. If the path goes on, steer round as
+      -- usual and drop the waypoint once we are close, so we head for the one after it.
       local sits_on_it = false
       if blocked and who0 and covers(who0, waypoint.x, waypoint.y, MARGIN) then
-        sits_on_it = true
-        if state.path and #state.path > 1 and wlen < who0.reach + MARGIN + 3 then
+        if state.path and #state.path > 1 then
           local seg = state.path[1]
           local plain = type(seg) == "table" and not (seg.is_loop_waypoint or seg.waypoint_id or seg.waypoint_idx
             or seg.target_idx or seg.is_throat_out or seg.is_patrol_approach)
-          if plain and AD_path and AD_path.remove_path_segment then
-            AD_path.remove_path_segment(state)     -- head for the next waypoint instead
+          if plain and wlen < who0.reach + MARGIN + 3 and AD_path and AD_path.remove_path_segment then
+            AD_path.remove_path_segment(state)
             return "skipped"
           end
+          sits_on_it = not plain
+        else
+          sits_on_it = true
         end
       end
 
@@ -441,8 +458,14 @@ return function(driving)
         local bad = sep.bad
         local best_k, fallback_k, fallback_run = nil, nil, run0
         local current_free = false
+        -- If the heading we picked stops being free, look on the same side first: never
+        -- swing right round to the other side while this side still has a way through.
+        local side = sep.pick and (OFFSETS[sep.pick] > 0 and 1 or -1) or nil
+        for pass = 1, (side and 2 or 1) do
+        if best_k then break end
         for k = 1, #OFFSETS do
-          if not (bad and bad[k] and bad[k] > tick) then
+          local same_side = (not side) or ((OFFSETS[k] > 0 and 1 or -1) == side)
+          if ((pass == 1) == same_side or not side) and not (bad and bad[k] and bad[k] > tick) then
             local a = base + OFFSETS[k] * TWO_PI
             local cx, cy = math.cos(a), math.sin(a)
             local run = free_run(pos.x, pos.y, cx, cy, eval_speed, list, MARGIN, dev_look)
@@ -467,6 +490,7 @@ return function(driving)
               fallback_k, fallback_run = k, run
             end
           end
+        end
         end
         best_k = best_k or fallback_k
 
@@ -526,6 +550,7 @@ return function(driving)
     local probe_speed = math.max(abs_speed, 0.05)
     local pvx, pvy = mx * probe_speed, my * probe_speed
     local run, who = stop_dist + COMFORT_BUFFER + 6, nil
+    local hard_run, hard_who = INF, nil
     for i = 1, #list do
       local n = list[i]
       -- only what is ahead of us or alongside: the vehicle behind looks after its own nose
@@ -535,6 +560,23 @@ return function(driving)
         local buffer = n.yields and YIELDER_BUFFER or COMFORT_BUFFER
         local dist = time_to_hit(pos.x, pos.y, pvx, pvy, n, CONTACT_MARGIN) * probe_speed - buffer
         if dist < run then run, who = dist, n end
+        -- And if it stopped dead this tick (vehicles do, when they arrive)? We must still be
+        -- able to pull up behind it, using the hard brake.
+        if not n.parked and (n.vx ~= 0 or n.vy ~= 0) then
+          local vx0, vy0 = n.vx, n.vy
+          n.vx, n.vy = 0, 0
+          local still = time_to_hit(pos.x, pos.y, pvx, pvy, n, CONTACT_MARGIN) * probe_speed - YIELDER_BUFFER
+          n.vx, n.vy = vx0, vy0
+          if still < hard_run then hard_run, hard_who = still, n end
+        end
+      end
+    end
+    if hard_who then
+      local hard_cap = hard_run > 0 and math.sqrt(2 * ASSIST_MAX * hard_run) or 0
+      local soft_cap = (who and run > 0) and math.sqrt(2 * decel * run) or (who and 0 or INF)
+      if hard_cap < soft_cap then
+        -- express it as a distance the normal braking model understands
+        run, who = hard_cap * hard_cap / (2 * decel), hard_who
       end
     end
     local held_by = nil
@@ -548,7 +590,8 @@ return function(driving)
       -- The engine's own brakes are weak (a tank needs ~16 tiles from full speed). If that is
       -- not enough to stop short, add braking rather than ram.
       if abs_speed > cap + 0.01 then
-        local need = abs_speed * abs_speed / (2 * math.max(run + 0.2, 0.05))
+        local room = (who == hard_who and hard_run < run) and hard_run or run
+        local need = abs_speed * abs_speed / (2 * math.max(room + 0.2, 0.05))
         if need > decel then
           local extra = math.min(ASSIST_MAX, need) - decel
           if extra > 0 then

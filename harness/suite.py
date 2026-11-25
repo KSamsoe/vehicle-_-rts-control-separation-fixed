@@ -25,6 +25,7 @@ ROWS = [
     "speed_jerks",
     "gear_flips",
     "steer_flips",
+    "steer_twitches",
     "impact_hits",
     "impact_damage",
     "destroyed",

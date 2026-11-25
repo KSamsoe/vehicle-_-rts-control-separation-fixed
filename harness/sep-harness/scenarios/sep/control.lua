@@ -233,6 +233,8 @@ local function measure(tick)
           local sign = turn > 0 and 1 or -1
           if t.turn_sign and t.turn_sign ~= sign and (tick - (t.turn_tick or 0)) <= 30 then
             bump("steer_flips")
+            -- a reversal within a few ticks of the last turn is twitch, not a manoeuvre
+            if (tick - (t.turn_tick or 0)) <= 4 then bump("steer_twitches") end
           end
           t.turn_sign, t.turn_tick = sign, tick
         end
@@ -264,7 +266,14 @@ local function measure(tick)
     for j = i + 1, n do
       if hulls[i] and hulls[j] then
         local gap = geom.gap(hulls[i], hulls[j])
-        if not m.min_gap or gap < m.min_gap then m.min_gap = gap end
+        if not m.min_gap or gap < m.min_gap then
+          m.min_gap = gap
+          local a, b = S.tanks[i].entity, S.tanks[j].entity
+          S.closest = string.format("tick %d pair %d-%d gap %.3f centre %.2f | %d at (%.2f %.2f) o=%.3f v=%.3f driving=%s | %d at (%.2f %.2f) o=%.3f v=%.3f driving=%s",
+            tick, i, j, gap, math.sqrt((a.position.x - b.position.x) ^ 2 + (a.position.y - b.position.y) ^ 2),
+            i, a.position.x, a.position.y, a.orientation, a.speed, tostring(S.tanks[i].driving),
+            j, b.position.x, b.position.y, b.orientation, b.speed, tostring(S.tanks[j].driving))
+        end
         if gap < 0 then bump("overlap_pair_ticks") end
         if gap < CONTACT_GAP then
           bump("contact_pair_ticks")
@@ -323,6 +332,7 @@ local function finish(tick, reason)
   put("still_driving_at_end", stalled)
   put("final_distances", table.concat(dists, " "))
   put("min_hull_gap", string.format("%.3f", m.min_gap or -99))
+  put("closest", S.closest or "-")
   put("final_min_hull_gap", string.format("%.3f", final_min))
   put("final_overlapping_pairs", final_overlaps)
   num("overlap_pair_ticks")
@@ -334,6 +344,7 @@ local function finish(tick, reason)
   num("speed_jerks")
   num("gear_flips")
   num("steer_flips")
+  num("steer_twitches")
   num("impact_hits")
   num("impact_damage", "%.0f")
   num("destroyed")
