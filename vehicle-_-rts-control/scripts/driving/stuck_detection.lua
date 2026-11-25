@@ -179,6 +179,18 @@ return function(driving)
         clear_stuck_gauge(state)
         return 0
       end
+      -- Fork: a follower that the follow sensor has told to stand still (it is as close to
+      -- its leader as it should be) is not stuck. Upstream counted it as stuck after three
+      -- seconds and "rescued" it, reversing and sliding it about among the other followers.
+      if state.target_speed and state.target_speed <= 0.01 then
+        state.stuck_ticks = 0
+        state.stuck_points = 0
+        state.last_pos_check = nil
+        state.pos_10s_check = nil
+        state.stationary_ticks = 0
+        clear_stuck_gauge(state)
+        return 0
+      end
     end
 
     

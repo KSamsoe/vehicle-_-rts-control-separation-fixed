@@ -1,0 +1,7 @@
+case           build  vehicles     idle  driving     cost  per veh  moving   (ms per tick, median of 5)
+lanes30     baseline        30    0.106    1.857    1.751   0.0584      30
+lanes30         dist        30    0.109    4.585    4.476   0.1492      30
+lanes60     baseline        60    0.104    3.877    3.773   0.0629      60
+lanes60         dist        60    0.119   12.492   12.374   0.2062      60
+thirty      baseline        30    0.105    2.439    2.334   0.0778      19
+thirty          dist        30    0.110    3.294    3.184   0.1061      16

@@ -1163,9 +1163,11 @@ return function(driving)
         local half = (vehicle.orientation + (diff > 0 and 1 or -1) * math.min(math.abs(diff), max_turn_step) * 0.25) % 1.0
         if can_turn(state, vehicle, half) then
           vehicle.orientation = half
+          driving.separation.turned(state, half)
         end
       else
         vehicle.orientation = new_orient
+        if driving.separation then driving.separation.turned(state, new_orient) end
       end
     end
   end

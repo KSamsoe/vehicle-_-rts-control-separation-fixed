@@ -78,9 +78,14 @@ local function dims_of(entity)
   return d
 end
 
-local function is_enabled()
-  local s = settings.global["autodrive-separation-enabled"]
-  return not s or s.value
+-- (looked up once a tick: reading a setting is a call into the game too)
+local enabled_tick, enabled = -1, true
+local function is_enabled(tick)
+  if enabled_tick ~= tick then
+    local s = settings.global["autodrive-separation-enabled"]
+    enabled_tick, enabled = tick, (not s or s.value) and true or false
+  end
+  return enabled
 end
 
 local function is_escort(state)
@@ -178,70 +183,117 @@ local function covers(n, x, y, extra)
   return rx * rx + ry * ry < reach * reach
 end
 
-local function scan(sep, vehicle, pos, stop_dist)
-  local tick = game.tick
-  if sep.near and sep.scan_tick and (tick - sep.scan_tick) < SCAN_INTERVAL then return end
+local function scan(sep, vehicle, pos, stop_dist, my_id, tick)
+  if sep.near and sep.near_ids and sep.scan_tick and (tick - sep.scan_tick) < SCAN_INTERVAL then return end
   sep.scan_tick = tick
   local found = vehicle.surface.find_entities_filtered{
     position = pos,
     radius = math.min(SCAN_MAX, SCAN_BASE + stop_dist),
     type = "car",
   }
-  local near = {}
-  local my_id = vehicle.unit_number
+  local near, ids = {}, {}
   local my_force = vehicle.force
   for i = 1, #found do
     local e = found[i]
-    if e.unit_number ~= my_id and not is_flying_or_spider(e) and not my_force.is_enemy(e.force) then
+    local id = e.unit_number
+    if id ~= my_id and not is_flying_or_spider(e) and not my_force.is_enemy(e.force) then
       near[#near + 1] = e
+      ids[#ids + 1] = id
     end
   end
-  sep.near = near
+  sep.near, sep.near_ids = near, ids
 end
 
--- One reading of every neighbour for this tick.
-local function observe(sep, state, my_id, my_d, my_vx, my_vy, my_speed)
-  local list = {}
-  local near = sep.near
-  local vehicles = mod.vehicles
-  local impatient = sep.impatient
-  local tick = game.tick
-  for i = 1, #near do
-    local e = near[i]
-    if e.valid then
-      local p, o, s = e.position, e.orientation, e.speed or 0
+-- One reading of each vehicle per tick, shared by every vehicle that looks at it.
+--
+-- Reading an entity's position, heading and speed are calls into the game, and they are what
+-- this module spends its time on: thirty vehicles in a block each watching the other
+-- twenty-nine is 870 sets of reads a tick. Taken once per vehicle it is thirty.
+--
+-- The table is rebuilt from the game's state every tick and never saved, so it is the same on
+-- every machine in a multiplayer game. A vehicle that changes its own heading or speed during
+-- the tick writes the change back (see moved_itself), so vehicles ticked after it see it.
+local snap_tick, snap = -1, {}
+local function snapshot(entity, id, tick)
+  if snap_tick ~= tick then snap_tick, snap = tick, {} end
+  local rec = snap[id]
+  if rec == nil then
+    if entity.valid then
+      local p, o, s = entity.position, entity.orientation, entity.speed or 0
       local a = o * TWO_PI
       local fx, fy = math.sin(a), -math.cos(a)
-      local d = dims_of(e)
-      local id = e.unit_number
-      local ns = vehicles and vehicles[id]
+      local d = dims_of(entity)
+      local ns = mod.vehicles and mod.vehicles[id]
       local driven = (ns and ns.path and #ns.path > 0 and not ns.arrived) and true or false
-      local same_convoy = driven and state.drive_mode == "convoy" and ns.drive_mode == "convoy"
-        and state.convoy_id ~= nil and state.convoy_id == ns.convoy_id
-      local ns_speed = math.abs(s)
-      local n = {
-        e = e, id = id, x = p.x, y = p.y, o = o,
+      local abs_speed = math.abs(s)
+      rec = {
+        id = id, x = p.x, y = p.y, o = o, s = s, abs_speed = abs_speed,
         vx = fx * s, vy = fy * s,
         fx = fx, fy = fy, sx = -fy, sy = fx,
         hw = d.hw, hl = d.hl, w = d.w, l = d.l, r = d.r,
         driven = driven,
-        same_convoy = same_convoy,
-        parked = (not driven) and ns_speed < 0.01,
+        parked = (not driven) and abs_speed < 0.01,
+        state = ns,
       }
+      rec.view = {__index = rec}      -- what one observer's notes about it fall back to
+    else
+      rec = false
+    end
+    snap[id] = rec
+  end
+  return rec
+end
+
+local function moved_itself(id, tick, orientation, speed)
+  if snap_tick ~= tick then return end
+  local rec = snap[id]
+  if not rec then return end
+  if orientation then
+    local a = orientation * TWO_PI
+    local fx, fy = math.sin(a), -math.cos(a)
+    rec.o, rec.fx, rec.fy, rec.sx, rec.sy = orientation, fx, fy, -fy, fx
+  end
+  if speed then
+    rec.s, rec.abs_speed = speed, math.abs(speed)
+  end
+  rec.vx, rec.vy = rec.fx * rec.s, rec.fy * rec.s
+end
+
+-- Every neighbour as this vehicle sees it this tick: the shared reading, plus the things that
+-- depend on who is looking (does it give way to us, do we steer round it, how close is touching).
+local function observe(sep, state, my_id, my_d, my_vx, my_vy, my_speed, tick)
+  local list = {}
+  local near, ids = sep.near, sep.near_ids
+  local impatient = sep.impatient
+  local in_convoy = state.drive_mode == "convoy" and state.convoy_id ~= nil
+  local my_long = math.max(my_d.hl, my_d.hw)
+  local my_r = my_d.r
+  for i = 1, #near do
+    local id = ids[i]
+    local rec = snapshot(near[i], id, tick)
+    if rec then
+      local driven = rec.driven
+      local same_convoy = false
+      if in_convoy and driven then
+        local ns = rec.state
+        same_convoy = ns.drive_mode == "convoy" and state.convoy_id == ns.convoy_id
+      end
+      local n = setmetatable({same_convoy = same_convoy}, rec.view)
       -- Centre distance at which we count as touching a vehicle that can still turn: both
       -- turning circles. Inside a convoy, nose to tail in one line.
       if same_convoy then
-        n.reach = math.max(my_d.hl, my_d.hw) + math.max(d.hl, d.hw)
+        n.reach = my_long + math.max(rec.hl, rec.hw)
       else
-        n.reach = my_d.r + d.r
+        n.reach = my_r + rec.r
       end
-      n.box_x = d.hw + my_d.r
-      n.box_y = d.hl + my_d.r
+      n.box_x = rec.hw + my_r
+      n.box_y = rec.hl + my_r
 
       -- Does it give way to us? Only a driven vehicle with a higher unit number does, and
       -- only until we have lost patience with it.
       local is_impatient = (impatient and impatient[id] and impatient[id] > tick) and true or false
-      n.yields = driven and id > my_id and not is_impatient
+      local yields = driven and id > my_id and not is_impatient
+      n.yields = yields
       -- Do we steer round it? Not inside a convoy and not if it gives way to us. Otherwise:
       --   standing or crawling   yes, it is an obstacle
       --   coming towards us      yes, pass on the right
@@ -249,15 +301,17 @@ local function observe(sep, state, my_id, my_d, my_vx, my_vy, my_speed)
       --   crossing our path      no, let it by (the speed cap again). Steering round where a
       --                          crossing vehicle is predicted to be swings the heading
       --                          about every time either of us changes speed.
-      if same_convoy or n.yields then
-        n.avoid = false
+      local avoid
+      if same_convoy or yields then
+        avoid = false
       else
-        n.avoid = true
+        avoid = true
+        local ns_speed = rec.abs_speed
         if driven and not is_impatient and ns_speed > SLOW and my_speed > SLOW then
-          local along = (n.vx * my_vx + n.vy * my_vy) / (ns_speed * my_speed)
-          n.avoid = along < -0.5
+          avoid = ((rec.vx * my_vx + rec.vy * my_vy) / (ns_speed * my_speed)) < -0.5
         end
       end
+      n.avoid = avoid
       n.strict = (sep.strict_id == id and sep.strict_until and sep.strict_until > tick) and true or false
       list[#list + 1] = n
     end
@@ -400,22 +454,31 @@ return function(driving)
     sep.cap = nil
     sep.tick = tick
 
-    if not is_enabled() or state.is_spider or is_flying_or_spider(state) then
+    if not is_enabled(tick) or state.is_spider or is_flying_or_spider(state) then
       sep.bias = 0
       sep.hold_since, sep.hold_by = nil, nil
       return nil
     end
 
-    local pos = vehicle.position
-    local speed = vehicle.speed or 0
-    local abs_speed = math.abs(speed)
-    local my_id = vehicle.unit_number
-    local my_d = dims_of(vehicle)
-    local my_r = my_d.r
-    local decel = (driving.master_get_vehicle_deceleration and driving.master_get_vehicle_deceleration(vehicle, state)) or 0.0016
+    local my_id = state.id or vehicle.unit_number
+    sep.id = my_id
+    local me = snapshot(vehicle, my_id, tick)
+    if not me then return nil end
+    local pos = {x = me.x, y = me.y}
+    local speed = me.s
+    local abs_speed = me.abs_speed
+    local my_d = me
+    local my_r = me.r
+    -- (the mod works braking strength out from the prototype each time it is asked;
+    -- twice a second is often enough)
+    local decel = sep.decel
+    if not decel or (tick - (sep.decel_tick or 0)) >= 30 then
+      decel = (driving.master_get_vehicle_deceleration and driving.master_get_vehicle_deceleration(vehicle, state)) or 0.0016
+      sep.decel, sep.decel_tick = decel, tick
+    end
     local stop_dist = abs_speed * abs_speed / (2 * decel)
 
-    scan(sep, vehicle, pos, stop_dist)
+    scan(sep, vehicle, pos, stop_dist, my_id, tick)
     if not sep.near or #sep.near == 0 then
       relax(sep)
       return nil
@@ -428,9 +491,8 @@ return function(driving)
       if not next(sep.impatient) then sep.impatient = nil end
     end
 
-    local heading = vehicle.orientation * TWO_PI
-    local hx, hy = math.sin(heading), -math.cos(heading)
-    local list = observe(sep, state, my_id, my_d, hx * speed, hy * speed, abs_speed)
+    local hx, hy = me.fx, me.fy
+    local list = observe(sep, state, my_id, my_d, hx * speed, hy * speed, abs_speed, tick)
     if #list == 0 then
       relax(sep)
       return nil
@@ -689,6 +751,7 @@ return function(driving)
       abs_speed = math.max(turn_cap, abs_speed - ASSIST_MAX)
       speed = speed >= 0 and abs_speed or -abs_speed
       vehicle.speed = speed
+      moved_itself(my_id, tick, nil, speed)
     end
     if who then
       local cap = run > 0 and math.sqrt(2 * decel * run) or 0
@@ -711,11 +774,13 @@ return function(driving)
           local buffer = who.yields and YIELDER_BUFFER or COMFORT_BUFFER
           if room + buffer <= abs_speed * 2 then slower = 0 end
           vehicle.speed = speed >= 0 and slower or -slower
+          moved_itself(my_id, tick, nil, speed >= 0 and slower or -slower)
         end
       elseif cap == 0 and abs_speed > 0 then
         -- Told to stop and nearly stopped: stop. Near its goal the mod only brakes gently,
         -- and a vehicle left to roll at a crawl ends up nose to tail with the one in front.
         vehicle.speed = 0
+        moved_itself(my_id, tick, nil, 0)
       end
     elseif turn_cap then
       sep.cap = turn_cap
@@ -886,26 +951,33 @@ return function(driving)
     return (tick - sep.hold_since) < GIVE_UP_TICKS
   end
 
+  -- Steering has just turned this vehicle: let the vehicles ticked after it this tick see
+  -- its new heading rather than the one it started the tick with.
+  Sep.turned = function(state, orientation)
+    local sep = state.sep
+    if sep and sep.id then moved_itself(sep.id, game.tick, orientation, nil) end
+  end
+
   -- Would turning to `orientation` push this vehicle's hull into a neighbour's? The game does
   -- not check orientation writes, so we have to.
   Sep.can_turn_to = function(state, vehicle, orientation)
     local sep = state.sep
-    if not (sep and sep.near and sep.tick == game.tick) then return true end
-    local pos = vehicle.position
-    local my_d = dims_of(vehicle)
+    local tick = game.tick
+    if not (sep and sep.near and sep.near_ids and sep.id and sep.tick == tick) then return true end
+    local me = snapshot(vehicle, sep.id, tick)
+    if not me then return true end
+    local pos, my_d = me, me
     local now, after
-    local near = sep.near
+    local near, ids = sep.near, sep.near_ids
     for i = 1, #near do
-      local e = near[i]
-      if e.valid then
-        local d = dims_of(e)
-        local p = e.position
-        local dx, dy = p.x - pos.x, p.y - pos.y
-        local reach = my_d.r + d.r + 0.15
+      local rec = snapshot(near[i], ids[i], tick)
+      if rec then
+        local dx, dy = rec.x - pos.x, rec.y - pos.y
+        local reach = my_d.r + rec.r + 0.15
         if dx * dx + dy * dy < reach * reach then
-          now = now or hull(pos, my_d, vehicle.orientation, 0.05)
+          now = now or hull(pos, my_d, me.o, 0.05)
           after = after or hull(pos, my_d, orientation, 0.05)
-          local theirs = hull(p, d, e.orientation, 0.05)
+          local theirs = hull(rec, rec, rec.o, 0.05)
           local hit_after, depth_after = Geometry.check_obb_intersection(after, theirs)
           if hit_after then
             local hit_now, depth_now = Geometry.check_obb_intersection(now, theirs)

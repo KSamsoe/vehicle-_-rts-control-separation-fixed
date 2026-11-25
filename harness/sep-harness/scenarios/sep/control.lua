@@ -7,7 +7,10 @@
 
 local geom = require("geom")
 
-local CASE = script.test_arg or "funnel"
+-- --test-arg is <case>, <case>:time or <case>:idle. The last two measure nothing about the
+-- hulls: they time a fixed window of ticks instead (idle: vehicles spawned, no orders given).
+local CASE, MODE = (script.test_arg or "funnel"):match("^([^:]+):?(.*)$")
+local TIMING = MODE == "time" or MODE == "idle"
 local ORDER_TICK = 60
 local HARD_LIMIT = 5400        -- ticks after the order before giving up (90 s)
 local DEADLOCK_STILL = 600     -- everyone motionless this long = deadlock
@@ -186,6 +189,22 @@ cases.follow = function()
   }
 end
 
+-- Timing. A block of tanks all driving the same way, seven tiles apart: plenty of
+-- neighbours to watch and nothing to avoid, so this is what separation costs when it has
+-- nothing to do. The window ends while they are all still driving.
+local function lanes(rows, cols)
+  local tanks = {}
+  for row = 0, rows - 1 do
+    for col = 0, cols - 1 do
+      local y = -(cols - 1) * 3.5 + col * 7
+      tanks[#tanks + 1] = {-60 - row * 7, y, 0.25, target = {60 - row * 7, y}}
+    end
+  end
+  return {tanks = tanks, window = 420}
+end
+cases.lanes30 = function() return lanes(3, 10) end
+cases.lanes60 = function() return lanes(6, 10) end
+
 -- Thirty tanks, two blocks of fifteen swapping sides through each other. For timing.
 cases.thirty = function()
   local tanks = {}
@@ -233,7 +252,7 @@ local function setup()
   local surface = game.create_surface("lab")
   surface.generate_with_lab_tiles = true
   surface.always_day = true
-  surface.request_to_generate_chunks({0, 0}, 4)
+  surface.request_to_generate_chunks({0, 0}, 6)
   surface.force_generate_chunk_requests()
   S.surface = surface
 
@@ -500,6 +519,27 @@ end)
 
 script.on_event(defines.events.on_tick, function(event)
   local tick = event.tick
+  if TIMING then
+    -- Wall-clock time for a fixed window after the order, everything included: the game,
+    -- the mod, its companions. The harness itself does nothing in the window.
+    if tick == 2 then
+      setup()
+    elseif tick == ORDER_TICK then
+      if MODE == "time" then give_orders() end
+      S.profiler = helpers.create_profiler()
+    elseif S.def and tick == ORDER_TICK + (S.def.window or 600) then
+      S.profiler.stop()
+      local moving = 0
+      for _, t in ipairs(S.tanks) do
+        if t.entity.valid and math.abs(t.entity.speed) > 0.01 then moving = moving + 1 end
+      end
+      helpers.write_file("perf_" .. CASE .. "_" .. MODE .. ".txt",
+        {"", "ticks = ", tostring(S.def.window or 600), "\nvehicles = ", tostring(#S.tanks),
+         "\nstill_moving_at_end = ", tostring(moving), "\ntotal = ", S.profiler, "\n"}, false)
+      script.finish_test(true)
+    end
+    return
+  end
   if tick == 2 then
     setup()
   elseif tick == ORDER_TICK then
