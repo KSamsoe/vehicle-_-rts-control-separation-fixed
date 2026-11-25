@@ -5,11 +5,13 @@
 --
 -- Output (script-output/): sep_<case>.txt with key = value metrics, trace_<case>.csv.
 
-local geom = require("geom")
+local geom = require("__sep-harness__/scenarios/sep/geom")
 
 -- --test-arg is <case>, <case>:time or <case>:idle. The last two measure nothing about the
 -- hulls: they time a fixed window of ticks instead (idle: vehicles spawned, no orders given).
-local CASE, MODE = (script.test_arg or "funnel"):match("^([^:]+):?(.*)$")
+-- (HARNESS_ARG: set by a wrapper scenario for runs that cannot take --test-arg, see midorder.
+-- A real --test-arg wins, so that a save made by such a run can be loaded for another purpose.)
+local CASE, MODE = (script.test_arg or rawget(_G, "HARNESS_ARG") or "funnel"):match("^([^:]+):?(.*)$")
 local TIMING = MODE == "time" or MODE == "idle"
 local ORDER_TICK = 60
 local HARD_LIMIT = 5400        -- ticks after the order before giving up (90 s)
@@ -492,6 +494,7 @@ local function finish(tick, reason)
   num("scenery_damage", "%.0f")
   num("scenery_destroyed")
   num("order_failures")
+  if S.m.vehicles_found then num("vehicles_found") num("drivers_found") end
 
   helpers.write_file("sep_" .. CASE .. ".txt", table.concat(lines, "\n") .. "\n", false)
   helpers.write_file("trace_" .. CASE .. ".csv", table.concat(trace, "\n") .. "\n", false)
@@ -537,6 +540,58 @@ script.on_event(defines.events.on_tick, function(event)
         {"", "ticks = ", tostring(S.def.window or 600), "\nvehicles = ", tostring(#S.tanks),
          "\nstill_moving_at_end = ", tostring(moving), "\ntotal = ", S.profiler, "\n"}, false)
       script.finish_test(true)
+    end
+    return
+  end
+  -- <case>:save   run the case, autosave while every vehicle is in the middle of its order, stop.
+  -- <any>:resume  for a save made that way and loaded under another build of the mod: whatever
+  --               state the vehicles were left in, send them all somewhere new and measure as usual.
+  if MODE == "save" and S.def and tick == ORDER_TICK + 150 then
+    game.server_save("midorder")      -- only a server saves on request; see harness/midorder.py
+  elseif MODE == "save" and S.def and tick == ORDER_TICK + 200 then
+    script.finish_test(true)
+    return
+  end
+  if MODE == "resume" then
+    if not S.resumed then
+      S.resumed = tick
+      S.iface = iface()
+      S.surface = game.surfaces["lab"]
+      local cb = prototypes.entity["tank"].collision_box
+      S.hw = (cb.right_bottom.x - cb.left_top.x) / 2
+      S.hl = (cb.right_bottom.y - cb.left_top.y) / 2
+      S.def = {tanks = {}}
+      local found = S.surface.find_entities_filtered{type = "car"}
+      table.sort(found, function(a, b) return a.unit_number < b.unit_number end)
+      for i, e in ipairs(found) do
+        S.tanks[i] = {entity = e, id = e.unit_number, index = i,
+          target = {x = -21 + 7 * i, y = 24}, still = 0, travel = 0}
+      end
+      S.m.vehicles_found = #found
+      S.m.drivers_found = 0
+      for _, t in ipairs(S.tanks) do
+        if t.entity.get_driver() then S.m.drivers_found = S.m.drivers_found + 1 end
+      end
+      return
+    elseif tick == S.resumed + 30 then
+      for _, t in ipairs(S.tanks) do
+        local ok, err = remote.call(S.iface, "give_order", {vehicles = {t.entity}, action = "move", target = t.target})
+        if not ok then log("[sep] resume order failed: " .. tostring(err)) bump("order_failures") end
+      end
+      S.order_tick = tick
+      return
+    elseif not S.order_tick then
+      return
+    end
+    local all_done, all_still = measure(tick)
+    if tick > S.order_tick + 120 then
+      if all_done then
+        finish(tick, "all_done")
+      elseif all_still then
+        finish(tick, "deadlock")
+      elseif tick >= S.order_tick + HARD_LIMIT then
+        finish(tick, "timeout")
+      end
     end
     return
   end

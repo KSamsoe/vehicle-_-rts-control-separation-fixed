@@ -1,4 +1,4 @@
-log("Entered file __vehicle-_-rts-control__/data.lua!")
+log("Entered file __vehicle-_-rts-control-separation-fixed__/data.lua!")
 AD = require('common')
 
 

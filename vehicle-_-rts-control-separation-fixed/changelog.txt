@@ -2,7 +2,7 @@
 Version: 2.1.6100
 Date: 25. 11. 2026
   Info:
-    - Fork of 2.1.61. The version number is high on purpose so the mod portal does not replace it with an upstream update.
+    - Fork of Vehicle -_- RTS Control 2.1.61, published under its own name (vehicle-_-rts-control-separation-fixed). It replaces the original and cannot be enabled together with it.
   Features:
     - Vehicles avoid each other while driving. Every driven ground vehicle predicts conflicts with nearby vehicles each tick, steers round parked and oncoming vehicles, follows traffic going its way, lets crossing traffic by, and brakes so it can stop short of whatever is ahead.
     - A vehicle whose destination is occupied by a parked vehicle parks beside it instead of pushing onto it.
@@ -10,6 +10,7 @@ Date: 25. 11. 2026
     - New map setting "Vehicles avoid each other while driving" (on by default).
   Changes:
     - Removed the aura's teleport pushes and per-tick speed halving between touching vehicles.
+    - A vehicle wedged against another, unable to turn or go forward, backs straight out. A jam left by the original untangles when the vehicles are given new orders.
     - Steering no longer turns a hull into the vehicle beside it. The game does not collision-check script changes to a vehicle's orientation, and two overlapping hulls cannot move at all.
     - The remaining rescue and departure teleports are refused if they would end inside another vehicle or an obstacle.
   Bugfixes:

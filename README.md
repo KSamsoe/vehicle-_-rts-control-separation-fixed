@@ -1,7 +1,11 @@
-# Vehicle RTS Control: separation fork
+# Vehicle -_- RTS Control: Smooth Vehicle Separation Fixed
 
 A fork of the Factorio mod [Vehicle -_- RTS Control](https://mods.factorio.com/mod/vehicle-_-rts-control)
-2.1.61 (MIT, by dorfl and Pi-C) in which vehicles keep apart while they drive.
+2.1.61 (MIT, by dorfl and Pi-C) in which vehicles keep apart while they drive. Its internal name
+is `vehicle-_-rts-control-separation-fixed`.
+
+The changes are offered back to the original: everything is in one new file and a handful of
+small hooks (see "What the fork does instead"), and `git diff a1b2dd2` shows all of it.
 
 The original advertises "Smooth Vehicle Separation (Aura)". In practice vehicles drive into each
 other, get shoved apart by teleports, ram each other for damage, and can end up frozen on top of
@@ -11,7 +15,7 @@ one another. This fork replaces that with real traffic behaviour.
 
 | Path | What |
 | --- | --- |
-| `vehicle-_-rts-control/` | The mod. First commit is upstream 2.1.61 untouched, so `git diff a1b2dd2 -- vehicle-_-rts-control` shows every change. |
+| `vehicle-_-rts-control-separation-fixed/` | The mod. The first commit is upstream 2.1.61 untouched (in a folder then called `vehicle-_-rts-control/`), so `git diff a1b2dd2` shows every change. |
 | `upstream/` | The upstream zip the first commit was unpacked from. |
 | `harness/` | Headless test scenarios, runner, and result tables. |
 | `dist/` | The built zip, ready for the mods folder. |
@@ -151,8 +155,9 @@ tiles to stop it, so it watches about 20 tiles around itself instead of 50.
   and the order ends with "No space at target!" (2 of 12 in the twelve-tank test).
 - **In a dense arrival** some vehicles park a tile or two short of their exact slot rather than
   shuffle for it.
-- **A vehicle wedged** so that it can neither turn nor go forward does not back out by itself.
-  After a few seconds its order ends with "No space at target!".
+- **A vehicle wedged** against another, unable to turn or go forward, backs straight out if
+  there is room behind it. If there is not, after a few seconds its order ends with "No space
+  at target!".
 - **Scenery.** A swerve checks the ground it is heading for when it starts and every ten ticks
   after, but braking only looks at vehicles. Steering still does not check a turn against rocks
   and buildings, as upstream does not: a hull turned into one is pinned until the mod's rescue
@@ -178,9 +183,26 @@ opens no window. (Steam will show you as in the game while one runs.)
 `harness/plot.py` draws a run's `trace_*.csv` as a PNG. `python harness/build.py` rebuilds the zip,
 and `python harness/run.py dist sep --arg funnel` runs a scenario against it.
 
+`python harness/midorder.py` checks moving over from the original: it saves a game under
+unmodified 2.1.61 while five tanks are jammed nose to nose in mid-order, loads it under the
+fork, and sends them somewhere new. They back out of the jam and all five arrive (about 8 s,
+no teleports; `harness/results/midorder.txt`). It runs a headless server on 127.0.0.1 for a
+few seconds to make the save.
+
 ## Installing
 
-Copy `dist/vehicle-_-rts-control_2.1.6100.zip` into `%APPDATA%/Factorio/mods`. It keeps the
-upstream mod name, so saves, settings and the companion mods carry on as before, and the high
-version number wins over the upstream zip and stops the mod portal replacing it. To go back,
-delete the zip.
+Copy `dist/vehicle-_-rts-control-separation-fixed_2.1.6100.zip` into `%APPDATA%/Factorio/mods`,
+then in the game's mod list switch the original Vehicle -_- RTS Control off and this one on.
+The two define the same things and cannot be enabled together (the game will say so).
+
+Moving a save over from the original:
+
+- Vehicles, items, research and mod settings carry over: the fork defines the same prototypes
+  and settings under the same names. The four companion mods carry on unchanged.
+- Orders in progress do not. The game keeps each mod's own data under the mod's name, so the
+  fork starts without the original's. Give the vehicles their orders again.
+- Other mods that call the original's remote interface by name still work: the fork answers
+  to `vehicle-_-rts-control` as well as to its own name.
+
+The version is 2.1.6100 because it began as a drop-in replacement under the original's name
+and had to outrank it. Under its own name any version would do.

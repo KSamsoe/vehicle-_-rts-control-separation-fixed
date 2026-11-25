@@ -5,8 +5,8 @@
 build:
     base      base game + harness only (engine facts)
     baseline  unmodified upstream zip from upstream/ + its companion mods + harness
-    dist      the built zip from dist/ beside the upstream zip, as in a real mods folder
-    fork      this repo's vehicle-_-rts-control/ folder + companion mods + harness
+    dist      the built zip from dist/, with the upstream zip beside it but switched off
+    fork      this repo's vehicle-_-rts-control-separation-fixed/ folder + companion mods + harness
 
 Nothing under %APPDATA%/Factorio is written. Each build gets its own write-data
 folder under .instance/, with its own mods folder and mod list. Companion mod
@@ -32,6 +32,8 @@ COMPANIONS = [
     "vehicle-_-tree-cleaver",
 ]
 BUILTIN_OFF = ["elevated-rails", "quality", "space-age"]
+UPSTREAM = "vehicle-_-rts-control"                     # the original mod
+FORK = "vehicle-_-rts-control-separation-fixed"        # this repo's mod
 
 
 def version_key(path):
@@ -58,26 +60,28 @@ def prepare(build):
     os.makedirs(os.path.join(inst, "config"), exist_ok=True)
 
     enabled = ["sep-harness"]
+    disabled = list(BUILTIN_OFF)
     shutil.copytree(os.path.join(REPO, "harness", "sep-harness"), os.path.join(mods, "sep-harness"))
     if build in ("baseline", "fork", "dist"):
         for name in COMPANIONS:
             shutil.copy2(newest_zip(USER_MODS, name), mods)
             enabled.append(name)
         if build == "baseline":
-            shutil.copy2(newest_zip(os.path.join(REPO, "upstream"), "vehicle-_-rts-control"), mods)
+            shutil.copy2(newest_zip(os.path.join(REPO, "upstream"), UPSTREAM), mods)
+            enabled.append(UPSTREAM)
         elif build == "dist":
-            # the packaged zip, with the upstream zip beside it as in a real mods folder
-            shutil.copy2(newest_zip(os.path.join(REPO, "upstream"), "vehicle-_-rts-control"), mods)
-            shutil.copy2(newest_zip(os.path.join(REPO, "dist"), "vehicle-_-rts-control"), mods)
+            # the packaged zip, with the original beside it but switched off, as in the mods
+            # folder of someone who has moved over from it (the two cannot both be on)
+            shutil.copy2(newest_zip(os.path.join(REPO, "upstream"), UPSTREAM), mods)
+            shutil.copy2(newest_zip(os.path.join(REPO, "dist"), FORK), mods)
+            enabled.append(FORK)
+            disabled.append(UPSTREAM)
         else:
-            shutil.copytree(
-                os.path.join(REPO, "vehicle-_-rts-control"),
-                os.path.join(mods, "vehicle-_-rts-control"),
-            )
-        enabled.append("vehicle-_-rts-control")
+            shutil.copytree(os.path.join(REPO, FORK), os.path.join(mods, FORK))
+            enabled.append(FORK)
 
     mod_list = {"mods": [{"name": "base", "enabled": True}]}
-    mod_list["mods"] += [{"name": n, "enabled": False} for n in BUILTIN_OFF]
+    mod_list["mods"] += [{"name": n, "enabled": False} for n in disabled]
     mod_list["mods"] += [{"name": n, "enabled": True} for n in enabled]
     with open(os.path.join(mods, "mod-list.json"), "w", encoding="utf-8", newline="\n") as fh:
         json.dump(mod_list, fh, indent=2)

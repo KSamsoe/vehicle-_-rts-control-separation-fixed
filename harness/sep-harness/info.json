@@ -7,6 +7,7 @@
   "description": "Headless test scenarios for vehicle separation. Not for play.",
   "dependencies": [
     "base >= 2.1.0",
-    "? vehicle-_-rts-control"
+    "? vehicle-_-rts-control",
+    "? vehicle-_-rts-control-separation-fixed"
   ]
 }

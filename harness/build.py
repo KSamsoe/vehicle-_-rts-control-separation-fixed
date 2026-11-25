@@ -1,4 +1,4 @@
-"""Build dist/vehicle-_-rts-control_<version>.zip from the vehicle-_-rts-control/ folder.
+"""Build dist/<mod>_<version>.zip from the mod folder (vehicle-_-rts-control-separation-fixed/).
 
     python harness/build.py
 
@@ -10,7 +10,7 @@ import sys
 import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MOD = "vehicle-_-rts-control"
+MOD = "vehicle-_-rts-control-separation-fixed"
 
 
 def main():

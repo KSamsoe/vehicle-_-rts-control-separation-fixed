@@ -1,6 +1,6 @@
 
 return {
-  mod_name = "vehicle-_-rts-control",
+  mod_name = "vehicle-_-rts-control-separation-fixed",
   mod_shortname = "AD",
   
   

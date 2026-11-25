@@ -795,6 +795,11 @@ end
 if not remote.interfaces["rts_control"] then
   remote.add_interface("rts_control", remote_funcs)
 end
+-- Fork: this mod replaces vehicle-_-rts-control (the two cannot be loaded together), so it
+-- also answers to the name other mods know that one's interface by.
+if AUTODRIVE_NAME ~= "vehicle-_-rts-control" and not remote.interfaces["vehicle-_-rts-control"] then
+  remote.add_interface("vehicle-_-rts-control", remote_funcs)
+end
 
 
 

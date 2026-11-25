@@ -4,10 +4,10 @@ require("util")
 local common = {}
 
 
-common.name = "vehicle-_-rts-control"
-common.mod_name = "vehicle-_-rts-control"
-common.modName = "vehicle-_-rts-control"
-common.modRoot = "__vehicle-_-rts-control__"
+common.name = "vehicle-_-rts-control-separation-fixed"
+common.mod_name = "vehicle-_-rts-control-separation-fixed"
+common.modName = "vehicle-_-rts-control-separation-fixed"
+common.modRoot = "__vehicle-_-rts-control-separation-fixed__"
 common.shortname = "AD"
 common.EMPTY_TAB = {}
 common.is_debug = false
@@ -258,7 +258,7 @@ common.string_functions = {
 }
 
 
-common.math_functions = require("__vehicle-_-rts-control__/libs/math_functions")
+common.math_functions = require("__vehicle-_-rts-control-separation-fixed__/libs/math_functions")
 
 
 common.check_mods = function(mod_name)

@@ -53,6 +53,10 @@ local IMPATIENT_TICKS = 75     -- held this long by a vehicle that should give w
 local SETTLE_TICKS = 40        -- held this long by a parked vehicle near the goal: park here
 local SETTLE_ANYWAY_TICKS = 150 -- held this long by anything near the goal: park here
 local STRICT_TICKS = 20        -- held this long with nothing to steer round: back away from it
+local REVERSE_AFTER = 20       -- held this long and unable to turn: back straight out
+local REVERSE_TICKS = 40       -- for this long
+local REVERSE_ROOM = 1.5       -- if there is this much clear behind
+local REVERSE_AGAIN = 90       -- and not again for this long
 local WATCHDOG_TICKS = 240     -- swerving or waiting this long without getting nearer: new route
 local ROUTE_LIMBO_TICKS = 360  -- asked for a new route and none came in this long: end the order
 local GIVE_UP_TICKS = 420      -- held this long anywhere: hand over to stuck detection
@@ -576,7 +580,8 @@ return function(driving)
   --   cap    highest speed allowed this tick, or nil for no limit
   -- Returns "parked" when the vehicle has just been parked short of an occupied goal, "skipped"
   -- when it dropped a waypoint that a vehicle is sitting on, "repath" when it has asked for a
-  -- new route, otherwise nil. Any of the three means: nothing more to do for it this tick.
+  -- new route, "reversing" when it has started backing out of a wedge, otherwise nil. Any of
+  -- these means: nothing more to do for it this tick.
   Sep.update = function(state, vehicle, waypoint, range)
     local sep = state.sep
     if not sep then
@@ -933,6 +938,36 @@ return function(driving)
       end
       local waited = tick - sep.hold_since
 
+      -- Wedged: something is right in front of us, and we are so close to a vehicle that
+      -- steering cannot turn the hull either. Nothing this module does while driving gets
+      -- a vehicle into that position, but a jam left by the original mod does, and so can
+      -- a player. The way out is the way a driver would take: straight back, if there is
+      -- room behind. The mod's own override drives the reverse for a moment; after it we
+      -- have room to turn.
+      if waited >= REVERSE_AFTER and sep.turn_blocked and tick - sep.turn_blocked <= 2
+         and (not sep.reverse_tick or tick - sep.reverse_tick >= REVERSE_AGAIN)
+         and not (state.aura_override_ticks and state.aura_override_ticks > 0) then
+        local bvx, bvy = -hx * 0.05, -hy * 0.05
+        local room = REVERSE_ROOM + 1
+        for i = 1, #list do
+          local n = list[i]
+          local d = time_to_hit(pos.x, pos.y, bvx, bvy, n, CONTACT_MARGIN) * 0.05
+          if d < room then room = d end
+        end
+        if room >= REVERSE_ROOM
+           and world_clear(vehicle, state, {x = pos.x - hx * (my_r + 1), y = pos.y - hy * (my_r + 1)}, my_r) then
+          sep.reverse_tick = tick
+          sep.hold_since, sep.hold_by = nil, nil
+          state.aura_override_ticks = REVERSE_TICKS
+          state.riding_state = {
+            acceleration = defines.riding.acceleration.reversing,
+            direction = defines.riding.direction.straight,
+          }
+          if DEBUG then log(string.format("[sep] t=%d id=%d wedged, backing out", tick, my_id)) end
+          return "reversing"
+        end
+      end
+
       -- A parked vehicle is on our goal, or between us and a goal that is right here: this is
       -- as close as it gets, so park.
       local goal = (state.drive_mode == "convoy" and state.convoy_slot) or state.goal
@@ -1123,6 +1158,7 @@ return function(driving)
           if hit_after then
             local hit_now, depth_now = Geometry.check_obb_intersection(now, theirs)
             if not hit_now or depth_after > depth_now then
+              sep.turn_blocked = tick        -- see the backing-out rule in update()
               return false
             end
           end

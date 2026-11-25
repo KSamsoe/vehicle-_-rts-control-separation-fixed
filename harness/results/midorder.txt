@@ -1,0 +1,32 @@
+saved mid-order under upstream: .instance\baseline\saves\midorder.zip (784 KB)
+loaded under the fork: exit=0
+case = circle
+ended = all_done
+ticks_after_order = 577
+seconds_until_all_done = 8.7
+reached_slot = 5/5
+still_driving_at_end = 0
+final_distances = 1.6 1.7 1.6 1.6 1.7
+min_hull_gap = 0.001
+closest = tick 242 pair 1-2 gap 0.001 centre 2.61 | 1 at (2.64 0.26) o=0.761 v=0.000 driving=true | 2 at (0.61 1.89) o=0.951 v=0.000 driving=true
+final_min_hull_gap = 3.922
+final_overlapping_pairs = 0
+overlap_pair_ticks = 0
+contact_pair_ticks = 81
+crowd_pair_ticks = 213
+teleport_ticks = 0
+teleport_distance = 0.00
+max_single_tick_step = 0.236
+speed_jerks = 18
+gear_flips = 5
+steer_flips = 11
+steer_twitches = 6
+impact_hits = 117
+impact_damage = 90
+destroyed = 0
+scenery_hits = 0
+scenery_damage = 0
+scenery_destroyed = 0
+order_failures = 0
+vehicles_found = 5
+drivers_found = 0

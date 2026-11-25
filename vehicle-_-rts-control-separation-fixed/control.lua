@@ -45,7 +45,7 @@ if script.active_mods["gvv"] then
   log("Enabled support for gvv!")
 end
 
-local root = "__vehicle-_-rts-control__."
+local root = "__vehicle-_-rts-control-separation-fixed__."
 
 
 AD_calc                               = AD.math_functions or require(root..'libs.math_functions')
