@@ -1,19 +1,20 @@
 build: baseline
-                               funnel same_point    head_on     parked   crossing     circle    regroup
-ended                        deadlock   deadlock   all_done   all_done   all_done   all_done   deadlock
-seconds_until_all_done          never      never       53.5        5.0        6.7       17.8      never
-reached_slot                      0/5        2/5        5/6        2/2        6/6        4/5        1/5
-still_driving_at_end                1          2          0          0          0          0          2
-min_hull_gap                   -0.118     -0.069     -0.011      0.301     -0.072      0.003      0.000
-final_overlapping_pairs             1          0          0          0          0          0          0
-overlap_pair_ticks                947         10          1          0          5          0          0
-contact_pair_ticks               1288       1482         33          0         43         36       1348
-crowd_pair_ticks                 2883       5400       4770         24        421       2452       1651
-teleport_ticks                    651        651        102          0         65        829        108
-teleport_distance               29.87      53.42      10.93       0.00       3.90      64.41       3.42
-speed_jerks                       248        244        132          4         70        187         86
-gear_flips                          0          0         48          0          0          0          0
-steer_flips                        44         42         18          0         14         40         29
-impact_hits                      1127       1373         30          0         34         27       1298
-impact_damage                    2668       2635       1615          0       1001        590        588
-destroyed                           0          0          0          0          0          0          0
+                               funnel same_point    head_on     parked   crossing     circle    regroup        big       cars     convoy
+ended                        deadlock   deadlock   all_done   all_done   all_done   all_done   deadlock   deadlock   all_done   all_done
+seconds_until_all_done          never      never       53.5        5.0        6.7       23.8      never      never        3.3       11.5
+reached_slot                      0/5        2/5        4/6        2/2        6/6        4/5        1/5       6/12        6/6        0/5
+still_driving_at_end                1          2          0          0          0          0          2          2          0          0
+min_hull_gap                   -0.243     -0.138     -0.011      0.301     -0.133     -0.006      0.000     -0.127      0.016      1.596
+final_overlapping_pairs             1          0          0          0          0          0          0          0          0          0
+overlap_pair_ticks                943         10          2          0          9          8          0         15          0          0
+contact_pair_ticks               1256       1482         43          0         36         42       1359       2350         11          0
+crowd_pair_ticks                 3490       5400       5563         24        454       2977       1661       8194        104          0
+teleport_ticks                    665        651        102          0         78       1141        108       1448         27          0
+teleport_distance               30.58      53.42      10.93       0.00       4.82      83.73       3.46      56.31       1.94       0.00
+speed_jerks                       245        244        167          4         63        242         96        543         48         10
+gear_flips                          0          0         62          0          0         12          0          0          0          0
+steer_flips                        43         49         34          0          9         41         31         46          3          2
+steer_twitches                     23         30         28          0          3         26         21         30          2          1
+impact_hits                      1124       1373         58          0         36         30       1304       2084         24          0
+impact_damage                    2711       2635       1789          0        999        766        594       5826        102          0
+destroyed                           0          0          0          0          0          0          0          0          0          0

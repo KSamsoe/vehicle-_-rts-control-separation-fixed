@@ -5,6 +5,7 @@
 build:
     base      base game + harness only (engine facts)
     baseline  unmodified upstream zip from upstream/ + its companion mods + harness
+    dist      the built zip from dist/ beside the upstream zip, as in a real mods folder
     fork      this repo's vehicle-_-rts-control/ folder + companion mods + harness
 
 Nothing under %APPDATA%/Factorio is written. Each build gets its own write-data
@@ -58,12 +59,16 @@ def prepare(build):
 
     enabled = ["sep-harness"]
     shutil.copytree(os.path.join(REPO, "harness", "sep-harness"), os.path.join(mods, "sep-harness"))
-    if build in ("baseline", "fork"):
+    if build in ("baseline", "fork", "dist"):
         for name in COMPANIONS:
             shutil.copy2(newest_zip(USER_MODS, name), mods)
             enabled.append(name)
         if build == "baseline":
             shutil.copy2(newest_zip(os.path.join(REPO, "upstream"), "vehicle-_-rts-control"), mods)
+        elif build == "dist":
+            # the packaged zip, with the upstream zip beside it as in a real mods folder
+            shutil.copy2(newest_zip(os.path.join(REPO, "upstream"), "vehicle-_-rts-control"), mods)
+            shutil.copy2(newest_zip(os.path.join(REPO, "dist"), "vehicle-_-rts-control"), mods)
         else:
             shutil.copytree(
                 os.path.join(REPO, "vehicle-_-rts-control"),
@@ -88,7 +93,7 @@ def prepare(build):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("build", choices=["base", "baseline", "fork"])
+    ap.add_argument("build", choices=["base", "baseline", "fork", "dist"])
     ap.add_argument("scenario")
     ap.add_argument("--arg", default="")
     ap.add_argument("--ticks", type=int, default=7200)

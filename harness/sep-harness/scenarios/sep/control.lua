@@ -128,6 +128,19 @@ cases.cars = function()
   return def
 end
 
+-- Thirty tanks, two blocks of fifteen swapping sides through each other. For timing.
+cases.thirty = function()
+  local tanks = {}
+  for row = 0, 2 do
+    for col = 0, 4 do
+      local y = -14 + col * 7
+      tanks[#tanks + 1] = {-40 - row * 7, y, 0.25, target = {40 + row * 7, y}}
+      tanks[#tanks + 1] = {40 + row * 7, y + 3.5, 0.75, target = {-40 - row * 7, y + 3.5}}
+    end
+  end
+  return {tanks = tanks}
+end
+
 -- Five tanks sent as a convoy: the mod's own column mode, which keeps its own spacing.
 cases.convoy = function()
   local tanks = {}

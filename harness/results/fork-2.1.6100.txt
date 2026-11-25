@@ -1,0 +1,20 @@
+build: fork
+                               funnel same_point    head_on     parked   crossing     circle    regroup        big       cars     convoy
+ended                        all_done   all_done   all_done   all_done   all_done   all_done   all_done   all_done   all_done   all_done
+seconds_until_all_done           10.8        6.6        6.2        5.6        6.2        6.6        3.3       16.8        3.7       11.5
+reached_slot                      4/5        1/5        6/6        2/2        6/6        5/5        3/5      12/12        6/6        0/5
+still_driving_at_end                0          0          0          0          0          0          0          0          0          0
+min_hull_gap                    0.686      0.786      0.928      1.817      0.696      0.533      0.608      0.585      0.541      1.596
+final_overlapping_pairs             0          0          0          0          0          0          0          0          0          0
+overlap_pair_ticks                  0          0          0          0          0          0          0          0          0          0
+contact_pair_ticks                  0          0          0          0          0          0          0          0          0          0
+crowd_pair_ticks                    0          0          0          0          0          9          0          7         10          0
+teleport_ticks                      0          0          0          0          0          0          0          0          0          0
+teleport_distance                0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00
+speed_jerks                        30         19         37          5         23         34         16         99         56         10
+gear_flips                          0          0          0          0          0          0          0          0          0          0
+steer_flips                        14         12         20          6          7         25          4         59          8          2
+steer_twitches                      7          7          8          5          5         14          4         42          5          1
+impact_hits                         0          0          0          0          0          0          0          0          0          0
+impact_damage                       0          0          0          0          0          0          0          0          0          0
+destroyed                           0          0          0          0          0          0          0          0          0          0
