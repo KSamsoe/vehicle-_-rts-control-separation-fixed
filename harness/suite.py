@@ -57,17 +57,47 @@ def run_case(build, case):
     return result
 
 
+ENDED_RANK = {"all_done": 0, "deadlock": 1, "timeout": 2, "NO RESULT": 3}
+
+
+def worst(runs):
+    """Combine several runs of one case into the worst value seen for each row."""
+    if len(runs) == 1:
+        return runs[0]
+    out = {}
+    for row in ROWS:
+        values = [r.get(row, "-") for r in runs]
+        if row == "ended":
+            out[row] = max(values, key=lambda v: ENDED_RANK.get(v, 3))
+        elif row == "reached_slot":
+            out[row] = min(values, key=lambda v: int(v.split("/")[0]) if "/" in v else -1)
+        elif row == "seconds_until_all_done":
+            out[row] = "never" if "never" in values or "-" in values else f"{max(float(v) for v in values):.1f}"
+        elif row == "min_hull_gap":
+            nums = [float(v) for v in values if v != "-"]
+            out[row] = f"{min(nums):.3f}" if nums else "-"
+        else:
+            nums = [float(v) for v in values if v != "-"]
+            if not nums:
+                out[row] = "-"
+            else:
+                top = max(nums)
+                out[row] = f"{top:.2f}" if row == "teleport_distance" else f"{top:.0f}"
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("builds", nargs="+")
     ap.add_argument("--cases", nargs="*", default=CASES)
     ap.add_argument("--wide", action="store_true", help="one build, cases as columns")
+    ap.add_argument("--repeat", type=int, default=1, help="runs per case; the worst value of each row is shown")
     args = ap.parse_args()
 
     if args.wide:
-        # one build, cases as columns
+        # one build, cases as columns; with --repeat, the worst value seen in any run
         build = args.builds[0]
-        results = {c: run_case(build, c) for c in args.cases}
+        results = {c: worst([run_case(build, c) for _ in range(args.repeat)]) for c in args.cases}
         print(f"build: {build}")
         print(f"{'':26}" + "".join(f"{c:>11}" for c in args.cases))
         for row in ROWS:
@@ -75,7 +105,7 @@ def main():
         return 0
 
     for case in args.cases:
-        results = {b: run_case(b, case) for b in args.builds}
+        results = {b: worst([run_case(b, case) for _ in range(args.repeat)]) for b in args.builds}
         print(f"\n== {case}")
         print(f"{'':28}" + "".join(f"{b:>14}" for b in args.builds))
         for row in ROWS:

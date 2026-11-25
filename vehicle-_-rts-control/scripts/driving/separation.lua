@@ -47,6 +47,7 @@ local GIVE_UP_TICKS = 420      -- held this long anywhere: hand over to stuck de
 local PROBE_TTL = 30           -- how long a "that way is blocked by terrain" answer is trusted
 local CREEP = 0.03             -- below this a speed cap means "stop and wait"
 local SLACK = 0.15             -- clearance a vehicle already inside a margin may give up
+local SLOW = 0.03              -- slower than this a vehicle is treated as standing
 local DEBUG = false
 
 -- Heading changes tried when the path is blocked, smallest first, right before left.
@@ -220,17 +221,20 @@ local function observe(sep, state, my_id, my_d, my_vx, my_vy, my_speed)
       -- only until we have lost patience with it.
       local is_impatient = (impatient and impatient[id] and impatient[id] > tick) and true or false
       n.yields = driven and id > my_id and not is_impatient
-      -- Do we steer round it? Not inside a convoy, not if it gives way to us, and not if it
-      -- is traffic going our way: that we follow (the speed cap drops us in behind it).
+      -- Do we steer round it? Not inside a convoy and not if it gives way to us. Otherwise:
+      --   standing or crawling   yes, it is an obstacle
+      --   coming towards us      yes, pass on the right
+      --   going our way          no, follow it (the speed cap drops us in behind)
+      --   crossing our path      no, let it by (the speed cap again). Steering round where a
+      --                          crossing vehicle is predicted to be swings the heading
+      --                          about every time either of us changes speed.
       if same_convoy or n.yields then
         n.avoid = false
       else
         n.avoid = true
-        if driven and not is_impatient and ns_speed > 0.03 and my_speed > 0.03 then
+        if driven and not is_impatient and ns_speed > SLOW and my_speed > SLOW then
           local along = (n.vx * my_vx + n.vy * my_vy) / (ns_speed * my_speed)
-          if along > 0.7 and ns_speed > my_speed * 0.5 then
-            n.avoid = false
-          end
+          n.avoid = along < -0.5
         end
       end
       list[#list + 1] = n
