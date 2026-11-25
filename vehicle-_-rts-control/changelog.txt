@@ -1,4 +1,21 @@
 ---------------------------------------------------------------------------------------------------
+Version: 2.1.6100
+Date: 25. 11. 2026
+  Info:
+    - Fork of 2.1.61. The version number is high on purpose so the mod portal does not replace it with an upstream update.
+  Features:
+    - Vehicles avoid each other while driving. Every driven ground vehicle predicts conflicts with nearby vehicles each tick, steers round parked and oncoming vehicles, follows traffic going its way, lets crossing traffic by, and brakes so it can stop short of whatever is ahead.
+    - A vehicle whose destination is occupied by a parked vehicle parks beside it instead of pushing onto it.
+    - New map setting "Vehicles avoid each other while driving" (on by default).
+  Changes:
+    - Removed the aura's teleport pushes and per-tick speed halving between touching vehicles.
+    - Steering no longer turns a hull into the vehicle beside it. The game does not collision-check script changes to a vehicle's orientation, and two overlapping hulls cannot move at all.
+    - The remaining rescue and departure teleports are refused if they would end inside another vehicle or an obstacle.
+  Bugfixes:
+    - Stuck detection counted any vehicle slower than 0.1 tiles per tick as stationary whenever it was evaluated every tick, and "rescued" vehicles that were only driving slowly. It now runs on its 20-tick cadence.
+    - Waiting for traffic is no longer treated as being stuck.
+
+---------------------------------------------------------------------------------------------------
 Version: 2.1.61
 Date: 23. 11. 2026
 Changes:

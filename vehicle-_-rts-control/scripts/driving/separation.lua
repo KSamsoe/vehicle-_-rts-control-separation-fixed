@@ -36,7 +36,9 @@ local SCAN_BASE = 12           -- search radius at a standstill
 local SCAN_MAX = 64
 local COMFORT_BUFFER = 0.9     -- room left in front when stopping behind something
 local YIELDER_BUFFER = 0.25    -- same, behind a vehicle that is meant to give way to us
-local ASSIST_MAX = 0.012       -- strongest extra braking we add on top of the engine's
+local ASSIST_MAX = 0.018       -- strongest braking we apply ourselves when the engine's is not enough
+local SIDE_SWITCH_SPEED = 0.08 -- only this slow may a swerve change from one side to the other
+local SQUEEZE_MARGIN = 0.35    -- clearance accepted for threading a gap when nothing roomier is open
 local SWITCH_TICKS = 6         -- a different heading must stay the best this long before we take it
 local RELEASE_TICKS = 8        -- the straight path must stay clear this long before a swerve ends
 local BIAS_RISE = 0.012        -- how fast the steering offset may grow, orientation per tick
@@ -45,16 +47,18 @@ local IMPATIENT_TICKS = 75     -- held this long by a vehicle that should give w
 local SETTLE_TICKS = 40        -- held this long by a parked vehicle near the goal: park here
 local SETTLE_ANYWAY_TICKS = 150 -- held this long by anything near the goal: park here
 local STRICT_TICKS = 20        -- held this long with nothing to steer round: back away from it
+local WATCHDOG_TICKS = 240     -- swerving or waiting this long without getting nearer: new route
+local ROUTE_LIMBO_TICKS = 360  -- asked for a new route and none came in this long: end the order
 local GIVE_UP_TICKS = 420      -- held this long anywhere: hand over to stuck detection
 local PROBE_TTL = 30           -- how long a "that way is blocked by terrain" answer is trusted
 local CREEP = 0.03             -- below this a speed cap means "stop and wait"
 local SLACK = 0.15             -- clearance a vehicle already inside a margin may give up
 local SLOW = 0.03              -- slower than this a vehicle is treated as standing
-local DEBUG = false
+local DEBUG = false            -- log steering picks and watchdog events to factorio-current.log
 
 -- Heading changes tried when the path is blocked, smallest first, right before left.
 local OFFSETS = {}
-for _, k in ipairs({1, 2, 3, 4, 5, 6, 8}) do
+for _, k in ipairs({0.5, 1, 2, 3, 4, 5, 6, 8}) do
   OFFSETS[#OFFSETS + 1] = k / 24
   OFFSETS[#OFFSETS + 1] = -k / 24
 end
@@ -378,7 +382,8 @@ return function(driving)
   --   bias   heading offset to add to the bearing of the next waypoint (orientation units)
   --   cap    highest speed allowed this tick, or nil for no limit
   -- Returns "parked" when the vehicle has just been parked short of an occupied goal, "skipped"
-  -- when it dropped a waypoint that a vehicle is sitting on, otherwise nil.
+  -- when it dropped a waypoint that a vehicle is sitting on, "repath" when it has asked for a
+  -- new route, otherwise nil. Any of the three means: nothing more to do for it this tick.
   Sep.update = function(state, vehicle, waypoint, range)
     local sep = state.sep
     if not sep then
@@ -434,6 +439,8 @@ return function(driving)
     local wx, wy = waypoint.x - pos.x, waypoint.y - pos.y
     local wlen = math.sqrt(wx * wx + wy * wy)
     local chosen = 0
+    local no_way = false
+    local squeeze = nil
     if wlen > 0.05 then
       wx, wy = wx / wlen, wy / wlen
       local eval_speed = math.max(abs_speed, 0.1)
@@ -472,12 +479,17 @@ return function(driving)
         local base = math.atan2(wy, wx)
         local dev_look = math.max(6, 2 * (who0 and who0.reach or 2 * my_r) + 3)
         local bad = sep.bad
-        local best_k, fallback_k, fallback_run = nil, nil, run0
+        local best_k = nil
         local current_free = false
         -- If the heading we picked stops being free, look on the same side first: never
         -- swing right round to the other side while this side still has a way through.
+        -- And never swing over to the other side at speed: that sweeps the nose through
+        -- everything in between. Slow right down first (the speed section does, when no
+        -- heading is clear) and only then look the other way.
         local side = sep.pick and (OFFSETS[sep.pick] > 0 and 1 or -1) or nil
-        for pass = 1, (side and 2 or 1) do
+        local passes = 1
+        if side and abs_speed <= SIDE_SWITCH_SPEED then passes = 2 end
+        for pass = 1, passes do
         if best_k then break end
         for k = 1, #OFFSETS do
           local same_side = (not side) or ((OFFSETS[k] > 0 and 1 or -1) == side)
@@ -502,19 +514,50 @@ return function(driving)
                 if not best_k then best_k = k end
                 if current_free or k > (sep.pick or 0) then break end
               end
-            elseif run > fallback_run + 0.5 then
-              fallback_k, fallback_run = k, run
             end
           end
         end
         end
-        best_k = best_k or fallback_k
+        -- Nothing at full clearance. Is there a gap we could thread with less room to spare?
+        -- (Between two vehicles parked a formation's width apart there is, but only just.)
+        if not best_k and not current_free then
+          if free_run(pos.x, pos.y, wx, wy, eval_speed, list, SQUEEZE_MARGIN, need0) >= need0 then
+            squeeze = "straight"
+          else
+            for k = 1, #OFFSETS do
+              local same_side = (not side) or ((OFFSETS[k] > 0 and 1 or -1) == side)
+              if (same_side or passes == 2) and not (bad and bad[k] and bad[k] > tick) then
+                local a = base + OFFSETS[k] * TWO_PI
+                local cx, cy = math.cos(a), math.sin(a)
+                if free_run(pos.x, pos.y, cx, cy, eval_speed, list, SQUEEZE_MARGIN, dev_look) >= dev_look then
+                  local reach = math.min(dev_look, 2 * my_r + 1)
+                  if world_clear(vehicle, state, {x = pos.x + cx * reach, y = pos.y + cy * reach}, my_r) then
+                    best_k = k
+                    squeeze = "round"
+                    break
+                  else
+                    bad = bad or {}
+                    bad[k] = tick + PROBE_TTL
+                    sep.bad = bad
+                  end
+                end
+              end
+            end
+          end
+        end
+        if not best_k and not current_free and not squeeze then no_way = true end
+        -- No heading is clear: keep the one we have and wait. Turning to whichever blocked
+        -- heading looks least bad only makes a boxed-in vehicle swing about on the spot;
+        -- the watchdog further down asks for a new route instead.
 
         -- Stay with the heading we already picked while it is still free. Take a different
         -- one only after it has been the better choice for a few ticks running.
         local pick = sep.pick
-        if not pick or not current_free then
-          pick = best_k
+        if squeeze == "straight" then
+          pick = nil
+          sep.want, sep.want_since = nil, nil
+        elseif not pick or not current_free then
+          pick = best_k or pick
           sep.want, sep.want_since = nil, nil
         elseif best_k and best_k ~= pick then
           if sep.want ~= best_k then
@@ -567,6 +610,26 @@ return function(driving)
     local pvx, pvy = mx * probe_speed, my * probe_speed
     local run, who = stop_dist + COMFORT_BUFFER + 6, nil
     local hard_run, hard_who = INF, nil
+    -- Look where we are about to go as well as where we are pointing. A vehicle swinging
+    -- round at speed can have a clear view ahead until the tick its nose comes onto something,
+    -- which is too late to brake for.
+    if wlen > 0.05 then
+      local aim = math.atan2(wy, wx) + bias * TWO_PI
+      local ax, ay = math.cos(aim), math.sin(aim)
+      if ax * mx + ay * my < 0.995 then
+        local avx, avy = ax * probe_speed, ay * probe_speed
+        for i = 1, #list do
+          local n = list[i]
+          if (n.x - pos.x) * ax + (n.y - pos.y) * ay > -0.5 then
+            local buffer = n.yields and YIELDER_BUFFER or COMFORT_BUFFER
+            local dist = time_to_hit(pos.x, pos.y, avx, avy, n, CONTACT_MARGIN) * probe_speed - buffer
+            -- turning takes a moment, so this is a reason to slow down, not to stand still
+            if dist < 0.6 then dist = 0.6 end
+            if dist < run then run, who = dist, n end
+          end
+        end
+      end
+    end
     for i = 1, #list do
       local n = list[i]
       -- only what is ahead of us or alongside: the vehicle behind looks after its own nose
@@ -596,12 +659,27 @@ return function(driving)
       end
     end
     local held_by = nil
+    -- About to swing the nose a long way (a new swerve, or no heading is clear at all): do it
+    -- slowly. The swing passes over headings nobody has checked.
+    local reaim = math.abs(chosen - bias)
+    local turn_cap = nil
+    if no_way or reaim > 1 / 6 then
+      turn_cap = 0.06
+    elseif reaim > 1 / 12 or squeeze then
+      turn_cap = 0.12             -- and thread a tight gap slowly too
+    end
+    if turn_cap and abs_speed > turn_cap + 0.01 then
+      abs_speed = math.max(turn_cap, abs_speed - ASSIST_MAX)
+      speed = speed >= 0 and abs_speed or -abs_speed
+      vehicle.speed = speed
+    end
     if who then
       local cap = run > 0 and math.sqrt(2 * decel * run) or 0
       if cap < CREEP then
         cap = 0
         held_by = who
       end
+      if turn_cap and turn_cap < cap then cap = turn_cap end
       sep.cap = cap
       -- The engine's own brakes are weak (a tank needs ~16 tiles from full speed). If that is
       -- not enough to stop short, add braking rather than ram.
@@ -609,17 +687,21 @@ return function(driving)
         local room = (who == hard_who and hard_run < run) and hard_run or run
         local need = abs_speed * abs_speed / (2 * math.max(room + 0.2, 0.05))
         if need > decel then
-          local extra = math.min(ASSIST_MAX, need) - decel
-          if extra > 0 then
-            local slower = math.max(0, abs_speed - extra)
-            vehicle.speed = speed >= 0 and slower or -slower
-          end
+          -- All of it ourselves: the engine's braking is not reliably applied the same tick.
+          local slower = math.max(0, abs_speed - math.min(ASSIST_MAX, need))
+          -- If contact is only a tick or two away even so, stop dead. The collision would
+          -- stop us just as dead, and damage the other vehicle as well.
+          local buffer = who.yields and YIELDER_BUFFER or COMFORT_BUFFER
+          if room + buffer <= abs_speed * 2 then slower = 0 end
+          vehicle.speed = speed >= 0 and slower or -slower
         end
       elseif cap == 0 and abs_speed > 0 then
         -- Told to stop and nearly stopped: stop. Near its goal the mod only brakes gently,
         -- and a vehicle left to roll at a crawl ends up nose to tail with the one in front.
         vehicle.speed = 0
       end
+    elseif turn_cap then
+      sep.cap = turn_cap
     end
 
     -- ---------------------------------------------------------------- waiting
@@ -671,7 +753,80 @@ return function(driving)
       sep.hold_since, sep.hold_by = nil, nil
     end
 
+    -- ---------------------------------------------------------------- watchdog
+    -- Swerving or waiting is fine as long as it gets us somewhere. If we have been at it for
+    -- a while and are no nearer the goal, the route itself is the problem (vehicles have
+    -- parked across it since it was planned): ask the mod's pathfinder for a new one, which
+    -- plans round vehicles. If that has not helped twice over, stop here and say so.
+    local goal = (state.drive_mode == "convoy" and state.convoy_slot) or state.goal
+    if goal and (sep.swerve or held_by) and not state.is_rescue_routing then
+      if sep.wd_goal_x ~= goal.x or sep.wd_goal_y ~= goal.y then
+        sep.wd_goal_x, sep.wd_goal_y = goal.x, goal.y
+        sep.wd_tick, sep.wd_best, sep.wd_repaths = nil, nil, 0
+      end
+      local gx, gy = goal.x - pos.x, goal.y - pos.y
+      local to_goal = math.sqrt(gx * gx + gy * gy)
+      if not sep.wd_tick or to_goal < sep.wd_best - 1 then
+        sep.wd_tick, sep.wd_best = tick, to_goal
+      elseif tick - sep.wd_tick >= WATCHDOG_TICKS then
+        sep.wd_tick, sep.wd_best = nil, nil
+        sep.wd_repaths = (sep.wd_repaths or 0) + 1
+        if DEBUG then log(string.format("[sep] WATCHDOG t=%d id=%d at (%.1f,%.1f) to_goal=%.1f repaths=%d", tick, my_id, pos.x, pos.y, to_goal, sep.wd_repaths)) end
+        sep.swerve, sep.pick, sep.want, sep.want_since, sep.clear_since = nil, nil, nil, nil, nil
+        sep.hold_since, sep.hold_by, sep.strict_id, sep.bias = nil, nil, nil, 0
+        if sep.wd_repaths <= 2 and not state.is_patrol and state.drive_mode ~= "convoy" then
+          if driving.master_hold_vehicle_stop then driving.master_hold_vehicle_stop(state, vehicle, true) end
+          state.path = nil
+          state.skip_direct_path = true
+          state.repath_after_tick = tick + 5
+          sep.repath_tick, sep.repath_x, sep.repath_y = tick, pos.x, pos.y
+          return "repath"
+        elseif not state.is_patrol and state.drive_mode ~= "convoy" then
+          settle(state, vehicle)
+          if AD_vehicle and AD_vehicle.notify then
+            AD_vehicle.notify(state, {"AUTODRIVE-messages.no-space"})
+          end
+          return "parked"
+        end
+      end
+    else
+      sep.wd_tick, sep.wd_best = nil, nil
+    end
+
     return nil
+  end
+
+  -- The watchdog asked for a new route. If the vehicle is still sitting where it asked some
+  -- seconds later, no usable route came: the pathfinder found nothing, or keeps handing back
+  -- a route that ends at once, which the mod would otherwise retry for ever. End the order
+  -- here, the way the mod ends one it cannot route.
+  Sep.check_route_limbo = function(state, vehicle)
+    local sep = state.sep
+    if not (sep and sep.repath_tick) then return false end
+    local pos = vehicle.position
+    local dx, dy = pos.x - (sep.repath_x or pos.x), pos.y - (sep.repath_y or pos.y)
+    if dx * dx + dy * dy > 4 then
+      sep.repath_tick = nil          -- it got going again
+      return false
+    end
+    local waited = game.tick - sep.repath_tick
+    -- the mod may already have dropped the goal itself, without marking the order finished
+    local abandoned = waited > 60 and not state.goal and not state.path and not state.path_request
+      and not state.is_awaiting_engine_path and not state.repath_after_tick
+    if waited < ROUTE_LIMBO_TICKS and not abandoned then return false end
+    if DEBUG then log("[sep] no usable route came, ending the order of " .. tostring(state.id)) end
+    sep.repath_tick = nil
+    state.goal = nil
+    state.last_target_goal = nil
+    state.path = nil
+    state.repath_after_tick = nil
+    state.path_request = nil
+    state.is_awaiting_engine_path = nil
+    state.arrived = true
+    if AD_path and AD_path.remove_path_rendering then AD_path.remove_path_rendering(state) end
+    if AD_vehicle and AD_vehicle.brake then AD_vehicle.brake(state, {allow_other_direction = true}) end
+    if AD_vehicle and AD_vehicle.notify then AD_vehicle.notify(state, {"AUTODRIVE-messages.no-space"}) end
+    return true
   end
 
   -- True while the vehicle is standing still on purpose because of traffic. Stuck detection

@@ -108,6 +108,35 @@ cases.regroup = function()
   return {tanks = tanks}
 end
 
+-- Twelve tanks in three rows drive to a block of slots turned through a right angle, so
+-- every path crosses several others.
+cases.big = function()
+  local tanks = {}
+  for row = 0, 2 do
+    for col = 0, 3 do
+      tanks[#tanks + 1] = {-30 + row * 7, -10.5 + col * 7, 0.25,
+        target = {14 + col * 7, -7 + row * 7}}
+    end
+  end
+  return {tanks = tanks}
+end
+
+-- The crossing case with cars: smaller, quicker, and they are damaged by impacts.
+cases.cars = function()
+  local def = cases.crossing()
+  def.vehicle = "car"
+  return def
+end
+
+-- Five tanks sent as a convoy: the mod's own column mode, which keeps its own spacing.
+cases.convoy = function()
+  local tanks = {}
+  for _, y in ipairs({-8, -4, 0, 4, 8}) do
+    tanks[#tanks + 1] = {-40, y, 0.25}
+  end
+  return {tanks = tanks, one_call = {40, 0}, convoy = true}
+end
+
 -- ---------------------------------------------------------------- helpers
 local function iface()
   for _, name in ipairs({"rts_control", "vehicle-_-rts-control", "autodrive"}) do
@@ -141,13 +170,14 @@ local function setup()
     surface.create_entity{name = r[1], position = {r[2], r[3]}}
   end
 
-  local cb = prototypes.entity["tank"].collision_box
+  local kind = def.vehicle or "tank"
+  local cb = prototypes.entity[kind].collision_box
   S.hw = (cb.right_bottom.x - cb.left_top.x) / 2
   S.hl = (cb.right_bottom.y - cb.left_top.y) / 2
 
   local player = game.players[1]
   for i, t in ipairs(def.tanks) do
-    local e = surface.create_entity{name = "tank", position = {t[1], t[2]}, force = "player"}
+    local e = surface.create_entity{name = kind, position = {t[1], t[2]}, force = "player"}
     e.orientation = t[3] or 0
     e.get_inventory(defines.inventory.fuel).insert{name = "rocket-fuel", count = 20}
     if player then e.last_user = player end
@@ -166,7 +196,8 @@ local function give_orders()
     local list = {}
     for _, t in ipairs(S.tanks) do list[#list + 1] = t.entity end
     local ok, err = remote.call(S.iface, "give_order",
-      {vehicles = list, action = "move", target = {x = def.one_call[1], y = def.one_call[2]}})
+      {vehicles = list, action = "move", target = {x = def.one_call[1], y = def.one_call[2]},
+       convoy = def.convoy or nil})
     if not ok then log("[sep] give_order failed: " .. tostring(err)) bump("order_failures") end
   else
     for _, t in ipairs(S.tanks) do

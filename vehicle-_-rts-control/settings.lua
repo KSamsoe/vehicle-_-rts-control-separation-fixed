@@ -119,6 +119,13 @@ data:extend({
     minimum_value = 0.0,
     maximum_value = 100.0,
   },
+  {
+    type = "bool-setting",
+    name = "autodrive-separation-enabled",
+    order = "[autodrive]-[1-gameplay]-h",
+    setting_type = "runtime-global",
+    default_value = true,
+  },
 
   
   

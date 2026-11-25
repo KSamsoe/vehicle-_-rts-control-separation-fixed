@@ -37,6 +37,13 @@ return function(driving)
     end
 
     
+    -- Fork: separation asked for a new route and no usable one came. Checked first, because
+    -- a vehicle waiting for a path leaves this function early in several places below.
+    if state.sep and state.sep.repath_tick and driving.separation
+       and driving.separation.check_route_limbo(state, vehicle) then
+      return
+    end
+
     if driving.handle_player_override and driving.handle_player_override(state, vehicle) then
       if AD.is_debug then
         AD.entered_function(AD.EMPTY_TAB, "leave", "player WASD override hijacked vehicle control")
