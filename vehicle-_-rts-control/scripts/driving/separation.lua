@@ -34,9 +34,14 @@ local CONTACT_MARGIN = 0.3     -- this close to touching distance counts as touc
 local SCAN_INTERVAL = 6        -- ticks between neighbour searches
 local SCAN_BASE = 12           -- search radius at a standstill
 local SCAN_MAX = 64
+local INDEX_MARGIN = 48        -- how far beyond the driven vehicles the shared search reaches
+local NEAR_KEEP = 2.5          -- a neighbour this close beyond touching distance is always considered
+local FAR_SKIP2 = 14 * 14      -- beyond this many tiles (squared), one we are not closing on is ignored outright
+local CLOSING_TICKS = 90       -- ...as is one we would reach within this long at the present closing speed
 local COMFORT_BUFFER = 0.9     -- room left in front when stopping behind something
 local YIELDER_BUFFER = 0.25    -- same, behind a vehicle that is meant to give way to us
 local ASSIST_MAX = 0.018       -- strongest braking we apply ourselves when the engine's is not enough
+local COMFORT_DECEL = 0.004    -- braking assumed when planning: full speed to a stop in about a second
 local SIDE_SWITCH_SPEED = 0.08 -- only this slow may a swerve change from one side to the other
 local SQUEEZE_MARGIN = 0.35    -- clearance accepted for threading a gap when nothing roomier is open
 local REPROBE_TICKS = 10       -- how often the ground along a swerve is checked again
@@ -183,38 +188,19 @@ local function covers(n, x, y, extra)
   return rx * rx + ry * ry < reach * reach
 end
 
-local function scan(sep, vehicle, pos, stop_dist, my_id, tick)
-  if sep.near and sep.near_ids and sep.scan_tick and (tick - sep.scan_tick) < SCAN_INTERVAL then return end
-  sep.scan_tick = tick
-  local found = vehicle.surface.find_entities_filtered{
-    position = pos,
-    radius = math.min(SCAN_MAX, SCAN_BASE + stop_dist),
-    type = "car",
-  }
-  local near, ids = {}, {}
-  local my_force = vehicle.force
-  for i = 1, #found do
-    local e = found[i]
-    local id = e.unit_number
-    if id ~= my_id and not is_flying_or_spider(e) and not my_force.is_enemy(e.force) then
-      near[#near + 1] = e
-      ids[#ids + 1] = id
-    end
-  end
-  sep.near, sep.near_ids = near, ids
-end
-
 -- One reading of each vehicle per tick, shared by every vehicle that looks at it.
 --
--- Reading an entity's position, heading and speed are calls into the game, and they are what
--- this module spends its time on: thirty vehicles in a block each watching the other
--- twenty-nine is 870 sets of reads a tick. Taken once per vehicle it is thirty.
+-- Reading an entity's position, heading and speed are calls into the game. Thirty vehicles in a
+-- block each watching the other twenty-nine would make 870 sets of them a tick; taken once per
+-- vehicle it is thirty.
 --
 -- The table is rebuilt from the game's state every tick and never saved, so it is the same on
 -- every machine in a multiplayer game. A vehicle that changes its own heading or speed during
 -- the tick writes the change back (see moved_itself), so vehicles ticked after it see it.
 local snap_tick, snap = -1, {}
-local function snapshot(entity, id, tick)
+-- per vehicle, this tick only: the neighbours near enough for a turn of its hull to reach
+local turn_watch, turn_watch_tick = {}, {}
+local function snapshot(entity, id, tick, name)
   if snap_tick ~= tick then snap_tick, snap = tick, {} end
   local rec = snap[id]
   if rec == nil then
@@ -222,7 +208,7 @@ local function snapshot(entity, id, tick)
       local p, o, s = entity.position, entity.orientation, entity.speed or 0
       local a = o * TWO_PI
       local fx, fy = math.sin(a), -math.cos(a)
-      local d = dims_of(entity)
+      local d = (name and dims[name]) or dims_of(entity)
       local ns = mod.vehicles and mod.vehicles[id]
       local driven = (ns and ns.path and #ns.path > 0 and not ns.arrived) and true or false
       local abs_speed = math.abs(s)
@@ -259,18 +245,135 @@ local function moved_itself(id, tick, orientation, speed)
   rec.vx, rec.vy = rec.fx * rec.s, rec.fy * rec.s
 end
 
--- Every neighbour as this vehicle sees it this tick: the shared reading, plus the things that
--- depend on who is looking (does it give way to us, do we steer round it, how close is touching).
-local function observe(sep, state, my_id, my_d, my_vx, my_vy, my_speed, tick)
+-- Which vehicles are about: asked of the game once per surface every SCAN_INTERVAL ticks and
+-- shared, instead of once per vehicle. (Per vehicle it was the most expensive thing here: a
+-- search, then several more calls about every vehicle found.) Kept in the mod's saved table so
+-- that every machine in a multiplayer game has the same one.
+--
+-- It covers the area the driven vehicles were in when it was built, plus a margin. A vehicle
+-- outside that area (the first to move, or one far from the rest) asks for itself, and the
+-- next shared search takes it in.
+local flying_names = {}
+local function shared_index(vehicle, sep, pos, tick)
+  local all = mod.sep_index
+  if not all then
+    all = {}
+    mod.sep_index = all
+  end
+  local surface_index = vehicle.surface_index
+  local idx = all[surface_index]
+  if not idx then
+    idx = {tick = -1000}
+    all[surface_index] = idx
+  end
+  if not idx.nx1 then
+    idx.nx1, idx.nx2, idx.ny1, idx.ny2 = pos.x, pos.x, pos.y, pos.y
+  else
+    if pos.x < idx.nx1 then idx.nx1 = pos.x elseif pos.x > idx.nx2 then idx.nx2 = pos.x end
+    if pos.y < idx.ny1 then idx.ny1 = pos.y elseif pos.y > idx.ny2 then idx.ny2 = pos.y end
+  end
+  if tick - idx.tick >= SCAN_INTERVAL then
+    local x1, y1 = idx.nx1 - INDEX_MARGIN, idx.ny1 - INDEX_MARGIN
+    local x2, y2 = idx.nx2 + INDEX_MARGIN, idx.ny2 + INDEX_MARGIN
+    local found = vehicle.surface.find_entities_filtered{area = {{x1, y1}, {x2, y2}}, type = "car"}
+    local ents, ids, names, forces = {}, {}, {}, {}
+    local k = 0
+    for i = 1, #found do
+      local e = found[i]
+      local name = e.name
+      local flying = flying_names[name]
+      if flying == nil then
+        flying = is_flying_or_spider(e)
+        flying_names[name] = flying
+        dims_of(e)
+      end
+      if not flying then
+        k = k + 1
+        ents[k], ids[k], names[k], forces[k] = e, e.unit_number, name, e.force_index
+      end
+    end
+    idx.ents, idx.ids, idx.names, idx.forces = ents, ids, names, forces
+    idx.x1, idx.y1, idx.x2, idx.y2 = x1, y1, x2, y2
+    idx.tick = tick
+    idx.nx1, idx.nx2, idx.ny1, idx.ny2 = pos.x, pos.x, pos.y, pos.y
+  end
+  return idx
+end
+
+local function scan(sep, vehicle, pos, stop_dist, my_id, tick)
+  if sep.near and sep.near_ids and sep.scan_tick and (tick - sep.scan_tick) < SCAN_INTERVAL then return end
+  sep.scan_tick = tick
+  local radius = math.min(SCAN_MAX, SCAN_BASE + stop_dist)
+  local near, ids = {}, {}
+  local idx = shared_index(vehicle, sep, pos, tick)
+  if idx.ids and pos.x - radius >= idx.x1 and pos.x + radius <= idx.x2
+     and pos.y - radius >= idx.y1 and pos.y + radius <= idx.y2 then
+    local my_force = vehicle.force_index
+    local reach2 = (radius + 3) * (radius + 3)       -- the index may be a few ticks old
+    local all_ents, all_ids, all_names, all_forces = idx.ents, idx.ids, idx.names, idx.forces
+    for i = 1, #all_ids do
+      local id = all_ids[i]
+      if id ~= my_id then
+        local rec = snapshot(all_ents[i], id, tick, all_names[i])
+        if rec then
+          local dx, dy = rec.x - pos.x, rec.y - pos.y
+          if dx * dx + dy * dy <= reach2 then
+            local their_force = all_forces[i]
+            if their_force == my_force or not game.forces[my_force].is_enemy(game.forces[their_force]) then
+              near[#near + 1] = all_ents[i]
+              ids[#ids + 1] = id
+            end
+          end
+        end
+      end
+    end
+  else
+    local found = vehicle.surface.find_entities_filtered{position = pos, radius = radius, type = "car"}
+    local my_force = vehicle.force
+    for i = 1, #found do
+      local e = found[i]
+      local id = e.unit_number
+      if id ~= my_id and not is_flying_or_spider(e) and not my_force.is_enemy(e.force) then
+        near[#near + 1] = e
+        ids[#ids + 1] = id
+      end
+    end
+  end
+  sep.near, sep.near_ids = near, ids
+end
+
+-- The neighbours that matter to this vehicle this tick, as it sees them: the shared reading,
+-- plus the things that depend on who is looking (does it give way to us, do we steer round it,
+-- how close is touching).
+--
+-- Most neighbours do not matter. Vehicles driving along beside us at our own speed are the
+-- common case, in a formation, and there is nothing to work out about them. One is kept if we
+-- steer round its kind (parked, held up, oncoming), if it is close, or if we are closing on it
+-- fast enough to be there within the time it takes to stop. Also returns the ones near enough
+-- for a turn of our hull to reach.
+local function observe(sep, state, my_id, my_d, px, py, my_vx, my_vy, my_speed, tick)
   local list = {}
+  local close = nil
   local near, ids = sep.near, sep.near_ids
   local impatient = sep.impatient
   local in_convoy = state.drive_mode == "convoy" and state.convoy_id ~= nil
   local my_long = math.max(my_d.hl, my_d.hw)
   local my_r = my_d.r
+  local hard_stop = my_speed * my_speed / (2 * ASSIST_MAX)
+  if snap_tick ~= tick then snap_tick, snap = tick, {} end
+  local readings = snap
   for i = 1, #near do
     local id = ids[i]
-    local rec = snapshot(near[i], id, tick)
+    local rec = readings[id]
+    if rec == nil then rec = snapshot(near[i], id, tick) end
+    -- First the cheapest test: far off and not getting any nearer. That is most of a formation.
+    local dx, dy, dist2, closing
+    if rec then
+      dx, dy = rec.x - px, rec.y - py
+      dist2 = dx * dx + dy * dy
+      closing = dx * (my_vx - rec.vx) + dy * (my_vy - rec.vy)
+      if dist2 > FAR_SKIP2 and closing <= 0 then rec = false end
+    end
     if rec then
       local driven = rec.driven
       local same_convoy = false
@@ -278,22 +381,14 @@ local function observe(sep, state, my_id, my_d, my_vx, my_vy, my_speed, tick)
         local ns = rec.state
         same_convoy = ns.drive_mode == "convoy" and state.convoy_id == ns.convoy_id
       end
-      local n = setmetatable({same_convoy = same_convoy}, rec.view)
       -- Centre distance at which we count as touching a vehicle that can still turn: both
       -- turning circles. Inside a convoy, nose to tail in one line.
-      if same_convoy then
-        n.reach = my_long + math.max(rec.hl, rec.hw)
-      else
-        n.reach = my_r + rec.r
-      end
-      n.box_x = rec.hw + my_r
-      n.box_y = rec.hl + my_r
+      local reach = same_convoy and (my_long + math.max(rec.hl, rec.hw)) or (my_r + rec.r)
 
       -- Does it give way to us? Only a driven vehicle with a higher unit number does, and
       -- only until we have lost patience with it.
       local is_impatient = (impatient and impatient[id] and impatient[id] > tick) and true or false
       local yields = driven and id > my_id and not is_impatient
-      n.yields = yields
       -- Do we steer round it? Not inside a convoy and not if it gives way to us. Otherwise:
       --   standing or crawling   yes, it is an obstacle
       --   coming towards us      yes, pass on the right
@@ -311,12 +406,35 @@ local function observe(sep, state, my_id, my_d, my_vx, my_vy, my_speed, tick)
           avoid = ((rec.vx * my_vx + rec.vy * my_vy) / (ns_speed * my_speed)) < -0.5
         end
       end
-      n.avoid = avoid
-      n.strict = (sep.strict_id == id and sep.strict_until and sep.strict_until > tick) and true or false
-      list[#list + 1] = n
+
+      local keep = avoid
+      if not keep then
+        local near_by = reach + NEAR_KEEP + hard_stop
+        if dist2 <= near_by * near_by then
+          keep = true
+        else
+          if closing > 0 then
+            local dist = math.sqrt(dist2)
+            keep = (dist - reach) <= (closing / dist) * CLOSING_TICKS + NEAR_KEEP
+          end
+        end
+      end
+      if keep then
+        local n = setmetatable({
+          same_convoy = same_convoy, reach = reach, yields = yields, avoid = avoid,
+          box_x = rec.hw + my_r, box_y = rec.hl + my_r,
+          strict = (sep.strict_id == id and sep.strict_until and sep.strict_until > tick) and true or false,
+        }, rec.view)
+        list[#list + 1] = n
+      end
+      local turn_reach = my_r + rec.r + 0.15
+      if dist2 < turn_reach * turn_reach then
+        close = close or {}
+        close[#close + 1] = rec
+      end
     end
   end
-  return list
+  return list, close
 end
 
 -- How far we can travel from (px, py) along (dx, dy) at speed v before we are too close to one
@@ -474,6 +592,10 @@ return function(driving)
     local decel = sep.decel
     if not decel or (tick - (sep.decel_tick or 0)) >= 30 then
       decel = (driving.master_get_vehicle_deceleration and driving.master_get_vehicle_deceleration(vehicle, state)) or 0.0016
+      -- A tank's own brakes take some 35 tiles to stop it from full speed. Planning round
+      -- that would mean watching every vehicle for 50 tiles about. We brake as hard as this
+      -- at least, adding to the engine's braking where it falls short (see further down).
+      if decel < COMFORT_DECEL then decel = COMFORT_DECEL end
       sep.decel, sep.decel_tick = decel, tick
     end
     local stop_dist = abs_speed * abs_speed / (2 * decel)
@@ -492,7 +614,9 @@ return function(driving)
     end
 
     local hx, hy = me.fx, me.fy
-    local list = observe(sep, state, my_id, my_d, hx * speed, hy * speed, abs_speed, tick)
+    local list, close = observe(sep, state, my_id, my_d, pos.x, pos.y, hx * speed, hy * speed, abs_speed, tick)
+    turn_watch[my_id] = close         -- for can_turn_to, later this tick
+    turn_watch_tick[my_id] = tick
     if #list == 0 then
       relax(sep)
       return nil
@@ -966,11 +1090,13 @@ return function(driving)
     if not (sep and sep.near and sep.near_ids and sep.id and sep.tick == tick) then return true end
     local me = snapshot(vehicle, sep.id, tick)
     if not me then return true end
+    -- only the neighbours observe() found within a hull's turn of us this tick
+    local close = turn_watch_tick[sep.id] == tick and turn_watch[sep.id] or nil
+    if not close then return true end
     local pos, my_d = me, me
     local now, after
-    local near, ids = sep.near, sep.near_ids
-    for i = 1, #near do
-      local rec = snapshot(near[i], ids[i], tick)
+    for i = 1, #close do
+      local rec = close[i]
       if rec then
         local dx, dy = rec.x - pos.x, rec.y - pos.y
         local reach = my_d.r + rec.r + 0.15

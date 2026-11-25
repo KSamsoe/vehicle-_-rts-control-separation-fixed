@@ -15,6 +15,7 @@ one another. This fork replaces that with real traffic behaviour.
 | `upstream/` | The upstream zip the first commit was unpacked from. |
 | `harness/` | Headless test scenarios, runner, and result tables. |
 | `dist/` | The built zip, ready for the mods folder. |
+| `pictures/` | Tracks of six scenarios, original beside fork. |
 
 ## Why the original behaves the way it does
 
@@ -57,7 +58,8 @@ before its speed and heading are chosen:
 Removed: the aura's teleport pushes and per-tick speed halving. The two teleports that remain
 (obstacle rescue, departure nudge) are refused if they would end inside a vehicle or obstacle.
 Fixed: stuck detection treated any vehicle slower than 0.1 tiles per tick as stationary, and
-"rescued" vehicles that were only driving slowly.
+"rescued" vehicles that were only driving slowly. It did the same to a follower standing still
+beside its leader.
 
 There is one map setting, **Vehicles avoid each other while driving** (on by default).
 
@@ -69,25 +71,62 @@ column was run against the built zip. Full tables are in `harness/results/`.
 
 | Scenario | 2.1.61 | Fork |
 | --- | --- | --- |
-| 5 tanks to slots round a rock (the bug report video) | deadlock, 0/5 arrive, 1,124 rams, 665 ticks of teleporting | done in 7.7 s, no contact |
-| 5 tanks to one point | deadlock, 1,373 rams | done in 6.6 s, parked round the point |
-| 3 v 3 head on | 53.5 s, 58 rams | 6.2 s, no contact |
+| 5 tanks to slots round a rock (the bug report video) | deadlock, 0/5 arrive, 1,124 rams, 665 ticks of teleporting | done in 6.3 s, no contact |
+| 5 tanks to one point | deadlock, 1,373 rams | done in 10.6 s, parked round the point |
+| 3 v 3 head on | 53.5 s, 58 rams | 6.3 s, no contact |
 | 2 tanks past a parked one | fine | fine |
 | 3 x 3 crossing | 36 rams | no contact |
-| 5 tanks across a circle | 23.8 s, 1,141 ticks of teleporting | 6.6 s |
+| 5 tanks across a circle | 23.8 s, 1,141 ticks of teleporting | 5.4 s |
 | 5 tanks regrouping at close quarters | deadlock, 1,304 rams | 3.3 s |
-| 12 tanks, crossing formation | deadlock, 6/12 arrive, 2,084 rams | 12/12 arrive, 16.8 s |
+| 12 tanks, crossing formation | deadlock, 6/12 arrive, 2,084 rams | 10/12 arrive, 2 give up with "No space at target!", 16.7 s |
 | 6 cars crossing | 24 rams | no contact |
 | convoy of 5 | fine | identical |
-| 2 v 2 head on in a walled corridor, one parked by the wall | deadlock, 733 rams, hulls overlapping | 4/4 arrive in 8.0 s, no wall touched |
+| 2 v 2 head on in a walled corridor, one parked by the wall | deadlock, 733 rams, hulls overlapping | 4/4 arrive in 7.1 s, no wall touched |
 | 2 tanks past a parked one between huge rocks | 1 ram | no contact, no rock touched |
 | park against a rock and a wall, then leave | fine | fine |
-| 15 v 15 head on | deadlock, 0/30 arrive, 9,189 rams | all orders end in 27 s, 29/30 within 3 tiles of their slot |
-| 3 tanks following the player | 5 rams | no contact |
+| 15 v 15 in alternating lanes | deadlock, 0/30 arrive, 9,189 rams | all orders end in 28 s, 27/30 within 3 tiles of their slot |
+| 3 tanks following the player | 5 rams, 104 ticks of teleporting | no contact, no teleports |
 
-In the fourteen move-order scenarios the fork has no hull overlap, no contact, no teleports, no
-ramming damage and nothing driven into scenery, and hulls are never closer than half a tile.
-Cost per tick with thirty tanks is the same as upstream's within measurement.
+In all fifteen the fork has no hull overlap, no contact, no teleports, no ramming damage and
+nothing driven into scenery, and hulls are never closer than 0.47 tiles.
+
+## Pictures
+
+`pictures/` has the tracks of six scenarios, original on the left and fork on the right, same
+scale. Each line is one vehicle from its start (dot) to where it ended (hull outline, white dot
+on the nose). Made with `harness/compare.py`.
+
+- `funnel.png`: the scenario from the video. The saw-tooth lines on the left are vehicles being
+  teleported sideways. On the right one tank (blue) takes a long way round.
+- `head_on.png`, `corridor.png`: where the two groups meet, shoving on the left, swerves on the
+  right.
+- `twelve.png`: on the left the tanks stop in a heap short of their slots. On the right late
+  arrivals loop round the outside of the block to get in, and two park short.
+- `thirty.png`: worth looking at for what the fork does worse. The lanes are 3.5 tiles apart,
+  which the original drives straight down (and then piles up at the far end). The fork wants a
+  full turning circle between oncoming vehicles, so it weaves through the middle instead.
+- `same_point.png`: five tanks sent to one spot.
+
+## Performance
+
+Wall-clock time for the whole game update, median of five runs, with the harness measuring
+nothing during the window (`harness/timing.py`, table in `harness/results/timing.txt`). "Idle" is
+the same vehicles with no orders: 0.1 ms in both builds, so nearly all of each figure is the mod.
+
+| Scenario | 2.1.61 | Fork | |
+| --- | --- | --- | --- |
+| 30 tanks driving in formation, nothing to avoid | 1.81 ms per tick | 2.61 ms | +44% |
+| 60 tanks driving in formation | 3.54 ms | 5.35 ms | +51% |
+| 15 v 15, first ten seconds | 2.18 ms | 2.60 ms | +19% |
+
+Per driven vehicle that is about 0.06 ms a tick for the original and 0.09 ms for the fork, and
+the fork's cost grows in step with the number of vehicles. A 60 UPS tick is 16.7 ms.
+
+The first version of the fork was far worse (5.5 ms for 30 tanks, 16.6 ms for 60, growing with
+the square of the count). Three things fixed it: each vehicle's position and heading are read
+from the game once a tick and shared; the search for nearby vehicles is done once per surface
+instead of once per vehicle; and a tank no longer plans round its own brakes, which need 35
+tiles to stop it, so it watches about 20 tiles around itself instead of 50.
 
 ## Known limits, and what has not been tested
 
@@ -95,11 +134,18 @@ Cost per tick with thirty tanks is the same as upstream's within measurement.
 - **Orders were given through the remote call, not by a player.** A player's group order goes
   through the mod's formation and group-launch code, which these tests do not reach. The first
   thing to try in the game is the scenario from the video.
+- **It is more cautious than it needs to be about oncoming traffic.** It keeps a full turning
+  circle clear, so two columns passing in lanes closer than about four tiles weave round each
+  other where they could simply drive past (`pictures/thirty.png`).
 - **Steering still makes small corrections.** Counting reversals of turn direction within four
-  ticks, the fork is lower than 2.1.61 where 2.1.61 jams and higher where it does not: 42
-  against 30 with twelve tanks, 340 against 0 with thirty (where upstream's tanks are not
-  steering at all, they are stuck). The teleport jitter is gone; whether dense groups look
-  wobbly is unverified by eye.
+  ticks, the fork is lower than 2.1.61 where 2.1.61 jams and higher where it does not: 61
+  against 30 with twelve tanks, 301 against 0 with thirty (where upstream's tanks are driving
+  dead straight and then stuck). The teleport jitter is gone; whether dense groups look wobbly
+  is unverified by eye.
+- **A slot in the middle of a block that is already parked** can be out of reach: the gap
+  between two parked tanks is just wide enough, and a late arrival does not always find it. It
+  then asks the mod's pathfinder, which wants two clear tiles either side and finds nothing,
+  and the order ends with "No space at target!" (2 of 12 in the twelve-tank test).
 - **In a dense arrival** some vehicles park a tile or two short of their exact slot rather than
   shuffle for it.
 - **A vehicle wedged** so that it can neither turn nor go forward does not back out by itself.
@@ -110,8 +156,7 @@ Cost per tick with thirty tanks is the same as upstream's within measurement.
   pulls it off.
 - **Convoy mode** gives a result identical to upstream, which shows it is not broken, not that
   separation does anything inside a convoy (members follow the convoy's own spacing).
-- **Follow mode**: followers keep apart, but the mod's own stuck rescue still slides one now and
-  then (69 ticks against upstream's 104 in the test). **Patrol** is untested.
+- **Patrol** is untested.
 - **The setting, when off,** means no separation of any kind: the old pushes are removed, not
   kept as a fallback.
 - Only ground cars and tanks take part. Spidertrons and aircraft are left alone, as upstream.

@@ -14,6 +14,9 @@ Date: 25. 11. 2026
   Bugfixes:
     - Stuck detection counted any vehicle slower than 0.1 tiles per tick as stationary whenever it was evaluated every tick, and "rescued" vehicles that were only driving slowly. It now runs on its 20-tick cadence.
     - Waiting for traffic is no longer treated as being stuck.
+    - A follower standing still beside its leader is no longer treated as stuck and "rescued".
+  Optimizations:
+    - Each vehicle's position and heading are read from the game once per tick and shared, and the search for nearby vehicles is done once per surface.
 
 ---------------------------------------------------------------------------------------------------
 Version: 2.1.61
