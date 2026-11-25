@@ -39,6 +39,7 @@ local YIELDER_BUFFER = 0.25    -- same, behind a vehicle that is meant to give w
 local ASSIST_MAX = 0.018       -- strongest braking we apply ourselves when the engine's is not enough
 local SIDE_SWITCH_SPEED = 0.08 -- only this slow may a swerve change from one side to the other
 local SQUEEZE_MARGIN = 0.35    -- clearance accepted for threading a gap when nothing roomier is open
+local REPROBE_TICKS = 10       -- how often the ground along a swerve is checked again
 local SWITCH_TICKS = 6         -- a different heading must stay the best this long before we take it
 local RELEASE_TICKS = 8        -- the straight path must stay clear this long before a swerve ends
 local BIAS_RISE = 0.012        -- how fast the steering offset may grow, orientation per tick
@@ -80,6 +81,11 @@ end
 local function is_enabled()
   local s = settings.global["autodrive-separation-enabled"]
   return not s or s.value
+end
+
+local function is_escort(state)
+  return (state.follow or state.follow_vehicle_id or state.follow_player_index
+    or state.drive_mode == "follow_player" or state.drive_mode == "follow_vehicle") and true or false
 end
 
 local function is_flying_or_spider(entity_or_state)
@@ -441,6 +447,7 @@ return function(driving)
     local chosen = 0
     local no_way = false
     local squeeze = nil
+    local terrain_ahead = false
     if wlen > 0.05 then
       wx, wy = wx / wlen, wy / wlen
       local eval_speed = math.max(abs_speed, 0.1)
@@ -499,14 +506,24 @@ return function(driving)
             local run = free_run(pos.x, pos.y, cx, cy, eval_speed, list, MARGIN, dev_look)
             if run >= dev_look then
               local ok = true
-              if k ~= sep.pick then
-                -- free of vehicles: is the ground there usable?
+              -- Free of vehicles: is the ground there usable? Asked when a heading is first
+              -- considered, and again every so often while we drive along it, because a
+              -- swerve can carry us well away from the route the pathfinder checked.
+              local recheck = k == sep.pick and (tick - (sep.probe_tick or 0)) >= REPROBE_TICKS
+              if k ~= sep.pick or recheck then
                 local reach = math.min(dev_look, 2 * my_r + 1)
                 ok = world_clear(vehicle, state, {x = pos.x + cx * reach, y = pos.y + cy * reach}, my_r)
+                if ok and recheck then
+                  -- and further out, as far as we would need to stop
+                  local far = reach + math.min(8, stop_dist) + 2
+                  ok = world_clear(vehicle, state, {x = pos.x + cx * far, y = pos.y + cy * far}, my_r)
+                end
+                if recheck then sep.probe_tick = tick end
                 if not ok then
                   bad = bad or {}
                   bad[k] = tick + PROBE_TTL
                   sep.bad = bad
+                  if k == sep.pick then terrain_ahead = true end
                 end
               end
               if ok then
@@ -663,7 +680,7 @@ return function(driving)
     -- slowly. The swing passes over headings nobody has checked.
     local reaim = math.abs(chosen - bias)
     local turn_cap = nil
-    if no_way or reaim > 1 / 6 then
+    if no_way or terrain_ahead or reaim > 1 / 6 then
       turn_cap = 0.06
     elseif reaim > 1 / 12 or squeeze then
       turn_cap = 0.12             -- and thread a tight gap slowly too
@@ -715,7 +732,9 @@ return function(driving)
       -- A parked vehicle is on our goal, or between us and a goal that is right here: this is
       -- as close as it gets, so park.
       local goal = (state.drive_mode == "convoy" and state.convoy_slot) or state.goal
-      local is_last_order = not state.is_patrol and not (state.order_queue and #state.order_queue > 0)
+      -- (a vehicle following a player or another vehicle has no goal of its own to park at)
+      local is_last_order = not state.is_patrol and not is_escort(state)
+        and not (state.order_queue and #state.order_queue > 0)
         and not (state.pending_extensions and #state.pending_extensions > 0) and not state.is_rescue_routing
       local near_goal = false
       if goal and is_last_order then
@@ -759,7 +778,7 @@ return function(driving)
     -- parked across it since it was planned): ask the mod's pathfinder for a new one, which
     -- plans round vehicles. If that has not helped twice over, stop here and say so.
     local goal = (state.drive_mode == "convoy" and state.convoy_slot) or state.goal
-    if goal and (sep.swerve or held_by) and not state.is_rescue_routing then
+    if goal and (sep.swerve or held_by) and not state.is_rescue_routing and not is_escort(state) then
       if sep.wd_goal_x ~= goal.x or sep.wd_goal_y ~= goal.y then
         sep.wd_goal_x, sep.wd_goal_y = goal.x, goal.y
         sep.wd_tick, sep.wd_best, sep.wd_repaths = nil, nil, 0
@@ -794,6 +813,31 @@ return function(driving)
     end
 
     return nil
+  end
+
+  -- Would moving this vehicle to `target` (without turning it) put its hull into another
+  -- vehicle's, or deeper into one it already overlaps? For the mod's own rescue and nudge
+  -- teleports. Only vehicles are checked: those teleports exist to get a vehicle off
+  -- scenery it is touching, so being next to scenery must not veto them.
+  Sep.shift_into_vehicle = function(vehicle, target)
+    local my_d = dims_of(vehicle)
+    local found = vehicle.surface.find_entities_filtered{position = target, radius = my_d.r + 4, type = "car"}
+    local my_id = vehicle.unit_number
+    local now, after
+    for i = 1, #found do
+      local e = found[i]
+      if e.valid and e.unit_number ~= my_id and not is_flying_or_spider(e) then
+        after = after or hull(target, my_d, vehicle.orientation, 0.05)
+        local theirs = hull(e.position, dims_of(e), e.orientation, 0.05)
+        local hit_after, depth_after = Geometry.check_obb_intersection(after, theirs)
+        if hit_after then
+          now = now or hull(vehicle.position, my_d, vehicle.orientation, 0.05)
+          local hit_now, depth_now = Geometry.check_obb_intersection(now, theirs)
+          if not hit_now or depth_after > depth_now then return true end
+        end
+      end
+    end
+    return false
   end
 
   -- The watchdog asked for a new route. If the vehicle is still sitting where it asked some
@@ -836,6 +880,9 @@ return function(driving)
     if not (sep and sep.hold_since and sep.tick) then return false end
     local tick = game.tick
     if tick - sep.tick > 2 then return false end
+    -- A follower held up behind the others round its leader is where it should be, however
+    -- long it lasts: it sets off again when the leader moves.
+    if is_escort(state) then return true end
     return (tick - sep.hold_since) < GIVE_UP_TICKS
   end
 

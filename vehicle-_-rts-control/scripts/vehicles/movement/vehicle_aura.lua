@@ -465,9 +465,11 @@ return function(common_vehicle)
         }
         local cur_d = pull_dist or math.sqrt((rescue_pt.x - pos_a.x)^2 + (rescue_pt.y - pos_a.y)^2)
         local cand_d = math.sqrt((rescue_pt.x - cand_pos.x)^2 + (rescue_pt.y - cand_pos.y)^2)
-        -- Fork: the rescue pull must not drag a hull into another vehicle or an obstacle.
-        -- The game does not check teleports, and overlapping hulls cannot move at all.
-        if cand_d < cur_d and Validator.is_valid_aura_shift(surface, cand_pos, vehicle, nil, mtype) then
+        -- Fork: the rescue pull must not drag a hull into another vehicle. The game does
+        -- not check teleports, and overlapping hulls cannot move at all. (Scenery is not
+        -- checked: getting off scenery is what this pull is for.)
+        local into_vehicle = AD_driving and AD_driving.separation and AD_driving.separation.shift_into_vehicle
+        if cand_d < cur_d and not (into_vehicle and into_vehicle(vehicle, cand_pos)) then
           vehicle.teleport(cand_pos)
           pos_a = cand_pos
         end

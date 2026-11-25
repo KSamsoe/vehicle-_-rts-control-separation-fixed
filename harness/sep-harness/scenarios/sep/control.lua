@@ -128,6 +128,64 @@ cases.cars = function()
   return def
 end
 
+-- Scenery. A walled corridor: two pairs of tanks meet head on in it, with a fifth parked
+-- against one wall. Any swerve has a wall next to it. (Narrower than this and the mod's
+-- own pathfinder, which wants two tiles clear of every obstacle, finds no way through.)
+cases.corridor = function()
+  return {
+    tanks = {
+      {4, -6, 0.25},
+      {-20, 0, 0.25, target = {20, 0}},
+      {20, 0.5, 0.75, target = {-20, 0.5}},
+      {-27, 1, 0.25, target = {27, 1}},
+      {27, -0.5, 0.75, target = {-27, -0.5}},
+    },
+    walls = {{-34, -8.5, 34, -8.5}, {-34, 8.5, 34, 8.5}},
+  }
+end
+
+-- A parked tank on the path with huge rocks either side of it: going round means going
+-- round the rocks as well, not between.
+cases.rocks = function()
+  return {
+    tanks = {
+      {0, 0, 0},
+      {-22, 0, 0.25, target = {22, 0}},
+      {-28, 0.5, 0.25, target = {28, 0.5}},
+    },
+    rocks = {{"huge-rock", 0, -5}, {"huge-rock", 0, 5}, {"huge-rock", 1, -9}, {"huge-rock", -1, 9},
+             {"big-rock", 3, -3.5}, {"big-rock", -3, 3.5}},
+  }
+end
+
+-- Park hard up against a huge rock and a wall, then drive away again: the mod's own nudge
+-- and rescue for a vehicle touching scenery must still work.
+cases.hug = function()
+  return {
+    tanks = {
+      {-18, 0, 0.25, target = {-3.2, 0}, target2 = {-18, 6}},
+      {-18, 12, 0.25, target = {4, 9.2}, target2 = {-18, 14}},
+    },
+    rocks = {{"huge-rock", 0, 0}},
+    walls = {{-4, 11.5, 12, 11.5}},
+    second_at = 480,
+  }
+end
+
+-- Three tanks follow the player, who then moves: followers must set off again, not stay
+-- parked where they first stopped. Distances are to the player's two positions.
+cases.follow = function()
+  return {
+    tanks = {
+      {-20, -5, 0.25, target = {0, 0}, target2 = {30, 10}},
+      {-20, 0, 0.25, target = {0, 0}, target2 = {30, 10}},
+      {-20, 5, 0.25, target = {0, 0}, target2 = {30, 10}},
+    },
+    follow_player = true,
+    second_at = 600,
+  }
+end
+
 -- Thirty tanks, two blocks of fifteen swapping sides through each other. For timing.
 cases.thirty = function()
   local tanks = {}
@@ -182,6 +240,14 @@ local function setup()
   for _, r in ipairs(def.rocks or {}) do
     surface.create_entity{name = r[1], position = {r[2], r[3]}}
   end
+  for _, w in ipairs(def.walls or {}) do            -- {x1, y1, x2, y2}: a straight run of wall
+    local steps = math.max(math.abs(w[3] - w[1]), math.abs(w[4] - w[2]))
+    for s = 0, steps do
+      local f = steps == 0 and 0 or s / steps
+      surface.create_entity{name = "stone-wall", force = "player",
+        position = {w[1] + (w[3] - w[1]) * f, w[2] + (w[4] - w[2]) * f}}
+    end
+  end
 
   local kind = def.vehicle or "tank"
   local cb = prototypes.entity[kind].collision_box
@@ -205,6 +271,17 @@ end
 
 local function give_orders()
   local def = S.def
+  if def.follow_player then
+    local player = game.players[1]
+    if not player then log("[sep] no player to follow") bump("order_failures") return end
+    player.teleport({0, 0}, S.surface)
+    local list = {}
+    for _, t in ipairs(S.tanks) do list[#list + 1] = t.entity end
+    local ok, err = remote.call(S.iface, "give_order", {vehicles = list, action = "follow", target = player})
+    if not ok then log("[sep] follow order failed: " .. tostring(err)) bump("order_failures") end
+    log("[sep] player character=" .. tostring(player.character ~= nil) .. " pos=" .. serpent.line(player.position))
+    return
+  end
   if def.one_call then
     local list = {}
     for _, t in ipairs(S.tanks) do list[#list + 1] = t.entity end
@@ -392,6 +469,9 @@ local function finish(tick, reason)
   num("impact_hits")
   num("impact_damage", "%.0f")
   num("destroyed")
+  num("scenery_hits")
+  num("scenery_damage", "%.0f")
+  num("scenery_destroyed")
   num("order_failures")
 
   helpers.write_file("sep_" .. CASE .. ".txt", table.concat(lines, "\n") .. "\n", false)
@@ -402,10 +482,20 @@ end
 
 script.on_event(defines.events.on_entity_damaged, function(event)
   local e = event.entity
-  if e and e.valid and e.type == "car" and event.damage_type and event.damage_type.name == "impact" then
+  if not (e and e.valid and event.damage_type and event.damage_type.name == "impact") then return end
+  if e.type == "car" then
     bump("impact_hits")
     bump("impact_damage", event.final_damage_amount or 0)
+  else
+    -- a vehicle drove into scenery: a rock, a wall, a building
+    bump("scenery_hits")
+    bump("scenery_damage", event.final_damage_amount or 0)
   end
+end)
+
+script.on_event(defines.events.on_entity_died, function(event)
+  local e = event.entity
+  if e and e.valid and e.type ~= "car" then bump("scenery_destroyed") end
 end)
 
 script.on_event(defines.events.on_tick, function(event)
@@ -414,9 +504,27 @@ script.on_event(defines.events.on_tick, function(event)
     setup()
   elseif tick == ORDER_TICK then
     give_orders()
+  elseif S.def and S.def.second_at and tick == ORDER_TICK + S.def.second_at then
+    if S.def.follow_player then
+      game.players[1].teleport({30, 10}, S.surface)
+      for i, t in ipairs(S.tanks) do t.target = {x = 30, y = 10} t.done_tick = nil end
+      S.second_given = tick
+      return
+    end
+    -- a second order, for cases that need a vehicle to leave the place it was sent to
+    for i, t in ipairs(S.tanks) do
+      local again = S.def.tanks[i].target2
+      if again and not t.dead then
+        t.target = {x = again[1], y = again[2]}
+        t.done_tick = nil
+        remote.call(S.iface, "give_order", {vehicles = {t.entity}, action = "move", target = t.target})
+      end
+    end
+    S.second_given = tick
   elseif tick > ORDER_TICK then
     local all_done, all_still = measure(tick)
-    if tick > ORDER_TICK + 120 then
+    local waiting_for_second = S.def.second_at and not (S.second_given and tick > S.second_given + 120)
+    if tick > ORDER_TICK + 120 and not waiting_for_second then
       if all_done then
         finish(tick, "all_done")
       elseif all_still then

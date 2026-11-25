@@ -11,6 +11,7 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CASES = ["funnel", "same_point", "head_on", "parked", "crossing", "circle", "regroup"]
 EXTRA = ["big", "cars", "convoy"]
+SCENERY = ["corridor", "rocks", "hug"]
 ROWS = [
     "ended",
     "seconds_until_all_done",
@@ -30,6 +31,9 @@ ROWS = [
     "impact_hits",
     "impact_damage",
     "destroyed",
+    "scenery_hits",
+    "scenery_damage",
+    "scenery_destroyed",
 ]
 
 
@@ -92,11 +96,14 @@ def main():
     ap.add_argument("builds", nargs="+")
     ap.add_argument("--cases", nargs="*", default=CASES)
     ap.add_argument("--extra", action="store_true", help="run the extra cases (big, cars, convoy) instead")
+    ap.add_argument("--scenery", action="store_true", help="run the cases with walls and rocks instead")
     ap.add_argument("--wide", action="store_true", help="one build, cases as columns")
     ap.add_argument("--repeat", type=int, default=1, help="runs per case; the worst value of each row is shown")
     args = ap.parse_args()
     if args.extra:
         args.cases = EXTRA
+    if args.scenery:
+        args.cases = SCENERY
 
     if args.wide:
         # one build, cases as columns; with --repeat, the worst value seen in any run

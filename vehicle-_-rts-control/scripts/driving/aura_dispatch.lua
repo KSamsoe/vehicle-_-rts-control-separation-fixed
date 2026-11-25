@@ -106,9 +106,9 @@ return function(driving)
           string.find(tname, "out-of-map")
         local is_flying = AD_vehicle and AD_vehicle.is_flying_vehicle and AD_vehicle.is_flying_vehicle(vehicle)
         
-        -- Fork: same check as the rescue pull, a nudge must not end inside another hull.
-        local Validator = require("scripts.vehicle_groups.validator")
-        if is_flying or (not is_water_or_void and Validator.is_valid_aura_shift(vehicle.surface, cand_pos, vehicle)) then
+        -- Fork: same check as the rescue pull, a nudge must not end inside another vehicle.
+        local into_vehicle = driving.separation and driving.separation.shift_into_vehicle
+        if is_flying or (not is_water_or_void and not (into_vehicle and into_vehicle(vehicle, cand_pos))) then
           vehicle.teleport(cand_pos)
         end
       end

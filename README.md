@@ -63,13 +63,13 @@ There is one map setting, **Vehicles avoid each other while driving** (on by def
 
 ## Results
 
-Ten scenarios, tanks unless noted, driven through the mod's own `give_order` remote call.
-Unmodified 2.1.61 is the worst of three runs (it varies run to run; the fork does not).
-Full tables are in `harness/results/`.
+Fifteen scenarios, tanks unless noted, driven through the mod's own `give_order` remote call.
+Unmodified 2.1.61 is the worst of three runs (it varies run to run; the fork does not). The fork
+column was run against the built zip. Full tables are in `harness/results/`.
 
 | Scenario | 2.1.61 | Fork |
 | --- | --- | --- |
-| 5 tanks to slots round a rock (the bug report video) | deadlock, 0/5 arrive, 1,124 rams, 665 ticks of teleporting | done in 10.8 s, no contact |
+| 5 tanks to slots round a rock (the bug report video) | deadlock, 0/5 arrive, 1,124 rams, 665 ticks of teleporting | done in 7.7 s, no contact |
 | 5 tanks to one point | deadlock, 1,373 rams | done in 6.6 s, parked round the point |
 | 3 v 3 head on | 53.5 s, 58 rams | 6.2 s, no contact |
 | 2 tanks past a parked one | fine | fine |
@@ -79,26 +79,47 @@ Full tables are in `harness/results/`.
 | 12 tanks, crossing formation | deadlock, 6/12 arrive, 2,084 rams | 12/12 arrive, 16.8 s |
 | 6 cars crossing | 24 rams | no contact |
 | convoy of 5 | fine | identical |
+| 2 v 2 head on in a walled corridor, one parked by the wall | deadlock, 733 rams, hulls overlapping | 4/4 arrive in 8.0 s, no wall touched |
+| 2 tanks past a parked one between huge rocks | 1 ram | no contact, no rock touched |
+| park against a rock and a wall, then leave | fine | fine |
+| 15 v 15 head on | deadlock, 0/30 arrive, 9,189 rams | all orders end in 27 s, 29/30 within 3 tiles of their slot |
+| 3 tanks following the player | 5 rams | no contact |
 
-Across all ten the fork has no hull overlap, no contact, no teleports and no ramming damage, and
-hulls are never closer than half a tile.
+In the fourteen move-order scenarios the fork has no hull overlap, no contact, no teleports, no
+ramming damage and nothing driven into scenery, and hulls are never closer than half a tile.
+Cost per tick with thirty tanks is the same as upstream's within measurement.
 
-## Known limits
+## Known limits, and what has not been tested
 
-- Steering still makes small corrections. Counting reversals of turn direction within four
-  ticks, the fork is lower than 2.1.61 in the jam scenarios and a little higher in the simple
-  ones (5 against 0 when two tanks pass a parked one).
-- In a dense arrival some vehicles park a tile or two short of their exact slot rather than
+- **Nobody has watched it in the game yet.** Everything above is measured headless.
+- **Orders were given through the remote call, not by a player.** A player's group order goes
+  through the mod's formation and group-launch code, which these tests do not reach. The first
+  thing to try in the game is the scenario from the video.
+- **Steering still makes small corrections.** Counting reversals of turn direction within four
+  ticks, the fork is lower than 2.1.61 where 2.1.61 jams and higher where it does not: 42
+  against 30 with twelve tanks, 340 against 0 with thirty (where upstream's tanks are not
+  steering at all, they are stuck). The teleport jitter is gone; whether dense groups look
+  wobbly is unverified by eye.
+- **In a dense arrival** some vehicles park a tile or two short of their exact slot rather than
   shuffle for it.
-- A vehicle wedged so tightly it can neither turn nor go forward does not back out by itself;
-  after a few seconds its order ends with "No space at target!".
+- **A vehicle wedged** so that it can neither turn nor go forward does not back out by itself.
+  After a few seconds its order ends with "No space at target!".
+- **Scenery.** A swerve checks the ground it is heading for when it starts and every ten ticks
+  after, but braking only looks at vehicles. Steering still does not check a turn against rocks
+  and buildings, as upstream does not: a hull turned into one is pinned until the mod's rescue
+  pulls it off.
+- **Convoy mode** gives a result identical to upstream, which shows it is not broken, not that
+  separation does anything inside a convoy (members follow the convoy's own spacing).
+- **Follow mode**: followers keep apart, but the mod's own stuck rescue still slides one now and
+  then (69 ticks against upstream's 104 in the test). **Patrol** is untested.
+- **The setting, when off,** means no separation of any kind: the old pushes are removed, not
+  kept as a fallback.
 - Only ground cars and tanks take part. Spidertrons and aircraft are left alone, as upstream.
-- Tested headless only. Nobody has watched it in the game yet.
 
 ## Running the tests
 
 ```bash
-python harness/suite.py fork --wide --cases funnel same_point head_on parked crossing circle regroup big cars convoy
+python harness/suite.py fork --wide --cases funnel same_point head_on parked crossing circle regroup big cars convoy corridor rocks hug thirty follow
 ```
 
 `harness/run.py` starts Factorio with `--test-scenario` in an isolated instance under
@@ -106,7 +127,8 @@ python harness/suite.py fork --wide --cases funnel same_point head_on parked cro
 mods folder and writes nothing to `%APPDATA%/Factorio`. Each run takes a couple of seconds and
 opens no window. (Steam will show you as in the game while one runs.)
 
-`harness/plot.py` draws a run's `trace_*.csv` as a PNG.
+`harness/plot.py` draws a run's `trace_*.csv` as a PNG. `python harness/build.py` rebuilds the zip,
+and `python harness/run.py dist sep --arg funnel` runs a scenario against it.
 
 ## Installing
 
