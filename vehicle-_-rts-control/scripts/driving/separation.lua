@@ -43,6 +43,8 @@ local BIAS_RISE = 0.012        -- how fast the steering offset may grow, orienta
 local BIAS_FALL = 0.006        -- and how fast it relaxes back
 local IMPATIENT_TICKS = 75     -- held this long by a vehicle that should give way: go round it
 local SETTLE_TICKS = 40        -- held this long by a parked vehicle near the goal: park here
+local SETTLE_ANYWAY_TICKS = 150 -- held this long by anything near the goal: park here
+local STRICT_TICKS = 20        -- held this long with nothing to steer round: back away from it
 local GIVE_UP_TICKS = 420      -- held this long anywhere: hand over to stuck detection
 local PROBE_TTL = 30           -- how long a "that way is blocked by terrain" answer is trusted
 local CREEP = 0.03             -- below this a speed cap means "stop and wait"
@@ -101,13 +103,20 @@ local function shrink(extra, clearance)
 end
 
 local function time_to_hit(px, py, vx, vy, n, extra)
+  local strict = n.strict
   if n.parked then
     local rx, ry = px - n.x, py - n.y
     local lx = rx * n.sx + ry * n.sy          -- across its hull
     local ly = rx * n.fx + ry * n.fy          -- along its hull
     local lvx = vx * n.sx + vy * n.sy
     local lvy = vx * n.fx + vy * n.fy
-    extra = shrink(extra, math.max(math.abs(lx) - n.box_x, math.abs(ly) - n.box_y))
+    local clearance = math.max(math.abs(lx) - n.box_x, math.abs(ly) - n.box_y)
+    if strict and clearance < extra then
+      -- we are being held up by this one: only a way that does not close on it will do
+      if -(lx * lvx + ly * lvy) > 1e-6 then return 0 end
+      return INF
+    end
+    extra = shrink(extra, clearance)
     local ex, ey = n.box_x + extra, n.box_y + extra
     if ex <= 0 or ey <= 0 then return INF end
     local t_in, t_out = -INF, INF
@@ -136,7 +145,9 @@ local function time_to_hit(px, py, vx, vy, n, extra)
   local closing = dx * rvx + dy * rvy
   if closing <= 0 then return INF end
   local dist2 = dx * dx + dy * dy
-  extra = shrink(extra, math.sqrt(dist2) - n.reach)
+  local clearance = math.sqrt(dist2) - n.reach
+  if strict and clearance < extra then return 0 end      -- closing, and it is holding us up
+  extra = shrink(extra, clearance)
   local reach = n.reach + extra
   if reach <= 0 then return INF end
   local c = dist2 - reach * reach
@@ -237,6 +248,7 @@ local function observe(sep, state, my_id, my_d, my_vx, my_vy, my_speed)
           n.avoid = along < -0.5
         end
       end
+      n.strict = (sep.strict_id == id and sep.strict_until and sep.strict_until > tick) and true or false
       list[#list + 1] = n
     end
   end
@@ -603,6 +615,10 @@ return function(driving)
             vehicle.speed = speed >= 0 and slower or -slower
           end
         end
+      elseif cap == 0 and abs_speed > 0 then
+        -- Told to stop and nearly stopped: stop. Near its goal the mod only brakes gently,
+        -- and a vehicle left to roll at a crawl ends up nose to tail with the one in front.
+        vehicle.speed = 0
       end
     end
 
@@ -619,20 +635,37 @@ return function(driving)
       local goal = (state.drive_mode == "convoy" and state.convoy_slot) or state.goal
       local is_last_order = not state.is_patrol and not (state.order_queue and #state.order_queue > 0)
         and not (state.pending_extensions and #state.pending_extensions > 0) and not state.is_rescue_routing
-      if goal and is_last_order and held_by.parked and waited >= SETTLE_TICKS then
+      local near_goal = false
+      if goal and is_last_order then
         local gx, gy = goal.x - pos.x, goal.y - pos.y
         local settle_radius = 2 * held_by.reach + 1
-        if gx * gx + gy * gy <= settle_radius * settle_radius
-           and (covers(held_by, goal.x, goal.y, MARGIN) or not sep.pick) then
+        near_goal = gx * gx + gy * gy <= settle_radius * settle_radius
+      end
+
+      if near_goal then
+        -- This close to where we were going, shuffling for the last couple of tiles is worse
+        -- than stopping a little short. Park at once behind a parked vehicle we cannot get
+        -- round; behind anything else, give it a while to clear first.
+        if (held_by.parked and waited >= SETTLE_TICKS and (covers(held_by, goal.x, goal.y, MARGIN) or not sep.pick))
+           or waited >= SETTLE_ANYWAY_TICKS then
           settle(state, vehicle)
           return "parked"
         end
-      end
-
-      -- A vehicle that should have given way is still sitting there: treat it as an obstacle.
-      if held_by.yields and waited >= IMPATIENT_TICKS then
-        sep.impatient = sep.impatient or {}
-        sep.impatient[held_by.id] = tick + 600
+      else
+        -- Held, yet steering sees nothing to go round: we are close alongside whatever it is,
+        -- near enough that braking will not let us past but not so near that steering minds.
+        -- Stop tolerating it: take a heading that does not close on it.
+        if not sep.pick and waited >= STRICT_TICKS then
+          sep.strict_id = held_by.id
+          sep.strict_until = tick + 120
+        end
+        -- A driven vehicle has been in our way too long, whoever should have given way:
+        -- treat it as an obstacle and go round.
+        if held_by.driven and not held_by.same_convoy
+           and (waited >= IMPATIENT_TICKS or (not sep.pick and waited >= STRICT_TICKS)) then
+          sep.impatient = sep.impatient or {}
+          sep.impatient[held_by.id] = tick + 600
+        end
       end
     else
       sep.hold_since, sep.hold_by = nil, nil
