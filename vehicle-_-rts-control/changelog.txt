@@ -6,6 +6,7 @@ Date: 25. 11. 2026
   Features:
     - Vehicles avoid each other while driving. Every driven ground vehicle predicts conflicts with nearby vehicles each tick, steers round parked and oncoming vehicles, follows traffic going its way, lets crossing traffic by, and brakes so it can stop short of whatever is ahead.
     - A vehicle whose destination is occupied by a parked vehicle parks beside it instead of pushing onto it.
+    - Vehicles driving straight past each other the other way pass on hull width, so two columns in neighbouring lanes drive by instead of weaving.
     - New map setting "Vehicles avoid each other while driving" (on by default).
   Changes:
     - Removed the aura's teleport pushes and per-tick speed halving between touching vehicles.

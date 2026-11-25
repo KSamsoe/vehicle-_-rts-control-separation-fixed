@@ -60,6 +60,7 @@ local PROBE_TTL = 30           -- how long a "that way is blocked by terrain" an
 local CREEP = 0.03             -- below this a speed cap means "stop and wait"
 local SLACK = 0.15             -- clearance a vehicle already inside a margin may give up
 local SLOW = 0.03              -- slower than this a vehicle is treated as standing
+local PASSING_ALONG = -0.8     -- courses this nearly opposite: it is driving past, not across
 local DEBUG = false            -- log steering picks and watchdog events to factorio-current.log
 
 -- Heading changes tried when the path is blocked, smallest first, right before left.
@@ -110,7 +111,8 @@ end
 -- That way a vehicle that has ended up close to another can still slide away or along it.
 --
 -- A moving neighbour is a circle (it may turn) that keeps its velocity. A parked one is its
--- hull, grown by our own turning radius: a box in its own frame.
+-- hull, grown by our own turning radius: a box in its own frame. So is one coming straight
+-- past us the other way (see `boxed` in observe).
 local function shrink(extra, clearance)
   if clearance >= extra then return extra end
   -- give up at most SLACK of the room we have, but never go inside touching distance
@@ -124,12 +126,13 @@ end
 
 local function time_to_hit(px, py, vx, vy, n, extra)
   local strict = n.strict
-  if n.parked then
+  if n.boxed then
     local rx, ry = px - n.x, py - n.y
     local lx = rx * n.sx + ry * n.sy          -- across its hull
     local ly = rx * n.fx + ry * n.fy          -- along its hull
-    local lvx = vx * n.sx + vy * n.sy
-    local lvy = vx * n.fx + vy * n.fy
+    local rvx, rvy = vx - n.vx, vy - n.vy     -- our motion as it sees it (it may be moving too)
+    local lvx = rvx * n.sx + rvy * n.sy
+    local lvy = rvx * n.fx + rvy * n.fy
     local clearance = math.max(math.abs(lx) - n.box_x, math.abs(ly) - n.box_y)
     if strict and clearance < extra then
       -- we are being held up by this one: only a way that does not close on it will do
@@ -396,16 +399,28 @@ local function observe(sep, state, my_id, my_d, px, py, my_vx, my_vy, my_speed, 
       --   crossing our path      no, let it by (the speed cap again). Steering round where a
       --                          crossing vehicle is predicted to be swings the heading
       --                          about every time either of us changes speed.
+      -- how its course lies against ours: 1 the same way, -1 head on (nil if either is standing)
+      local along = nil
+      local ns_speed = rec.abs_speed
+      if ns_speed > SLOW and my_speed > SLOW then
+        along = (rec.vx * my_vx + rec.vy * my_vy) / (ns_speed * my_speed)
+      end
       local avoid
       if same_convoy or yields then
         avoid = false
       else
         avoid = true
-        local ns_speed = rec.abs_speed
-        if driven and not is_impatient and ns_speed > SLOW and my_speed > SLOW then
-          avoid = ((rec.vx * my_vx + rec.vy * my_vy) / (ns_speed * my_speed)) < -0.5
+        if driven and not is_impatient and along then
+          avoid = along < -0.5
         end
       end
+      -- What shape is it, for keeping clear of? A vehicle that may turn at any moment is
+      -- its whole turning circle. A parked one is just its hull. So is one driving
+      -- straight past us the other way: it is not about to turn across us, and allowing
+      -- for a circle there made two columns in neighbouring lanes weave round each other
+      -- when they had room to drive by. (If it does turn, its own turn check and ours
+      -- still keep the hulls apart.)
+      local boxed = rec.parked or (along ~= nil and along < PASSING_ALONG)
 
       local keep = avoid
       if not keep then
@@ -421,7 +436,7 @@ local function observe(sep, state, my_id, my_d, px, py, my_vx, my_vy, my_speed, 
       end
       if keep then
         local n = setmetatable({
-          same_convoy = same_convoy, reach = reach, yields = yields, avoid = avoid,
+          same_convoy = same_convoy, reach = reach, yields = yields, avoid = avoid, boxed = boxed,
           box_x = rec.hw + my_r, box_y = rec.hl + my_r,
           strict = (sep.strict_id == id and sep.strict_until and sep.strict_until > tick) and true or false,
         }, rec.view)

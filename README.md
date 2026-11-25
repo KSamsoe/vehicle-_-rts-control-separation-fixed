@@ -73,22 +73,22 @@ column was run against the built zip. Full tables are in `harness/results/`.
 | --- | --- | --- |
 | 5 tanks to slots round a rock (the bug report video) | deadlock, 0/5 arrive, 1,124 rams, 665 ticks of teleporting | done in 6.3 s, no contact |
 | 5 tanks to one point | deadlock, 1,373 rams | done in 10.6 s, parked round the point |
-| 3 v 3 head on | 53.5 s, 58 rams | 6.3 s, no contact |
+| 3 v 3 head on | 53.5 s, 58 rams | 6.1 s, no contact |
 | 2 tanks past a parked one | fine | fine |
 | 3 x 3 crossing | 36 rams | no contact |
-| 5 tanks across a circle | 23.8 s, 1,141 ticks of teleporting | 5.4 s |
+| 5 tanks across a circle | 23.8 s, 1,141 ticks of teleporting | 6.2 s |
 | 5 tanks regrouping at close quarters | deadlock, 1,304 rams | 3.3 s |
 | 12 tanks, crossing formation | deadlock, 6/12 arrive, 2,084 rams | 10/12 arrive, 2 give up with "No space at target!", 16.7 s |
 | 6 cars crossing | 24 rams | no contact |
 | convoy of 5 | fine | identical |
-| 2 v 2 head on in a walled corridor, one parked by the wall | deadlock, 733 rams, hulls overlapping | 4/4 arrive in 7.1 s, no wall touched |
+| 2 v 2 head on in a walled corridor, one parked by the wall | deadlock, 733 rams, hulls overlapping | 4/4 arrive in 9.1 s, no wall touched |
 | 2 tanks past a parked one between huge rocks | 1 ram | no contact, no rock touched |
 | park against a rock and a wall, then leave | fine | fine |
-| 15 v 15 in alternating lanes | deadlock, 0/30 arrive, 9,189 rams | all orders end in 28 s, 27/30 within 3 tiles of their slot |
+| 15 v 15 in alternating lanes | deadlock, 0/30 arrive, 9,189 rams | all orders end in 29 s, 28/30 within 3 tiles of their slot |
 | 3 tanks following the player | 5 rams, 104 ticks of teleporting | no contact, no teleports |
 
 In all fifteen the fork has no hull overlap, no contact, no teleports, no ramming damage and
-nothing driven into scenery, and hulls are never closer than 0.47 tiles.
+nothing driven into scenery, and hulls are never closer than 0.46 tiles.
 
 ## Pictures
 
@@ -102,9 +102,9 @@ on the nose). Made with `harness/compare.py`.
   right.
 - `twelve.png`: on the left the tanks stop in a heap short of their slots. On the right late
   arrivals loop round the outside of the block to get in, and two park short.
-- `thirty.png`: worth looking at for what the fork does worse. The lanes are 3.5 tiles apart,
-  which the original drives straight down (and then piles up at the far end). The fork wants a
-  full turning circle between oncoming vehicles, so it weaves through the middle instead.
+- `thirty.png`: two blocks of fifteen in lanes 3.5 tiles apart. Both builds drive straight
+  through each other in the middle. At the far end the original stops nose to tail in the
+  lane; the fork sorts itself into the block, late arrivals going round the outside.
 - `same_point.png`: five tanks sent to one spot.
 
 ## Performance
@@ -134,14 +134,17 @@ tiles to stop it, so it watches about 20 tiles around itself instead of 50.
 - **Orders were given through the remote call, not by a player.** A player's group order goes
   through the mod's formation and group-launch code, which these tests do not reach. The first
   thing to try in the game is the scenario from the video.
-- **It is more cautious than it needs to be about oncoming traffic.** It keeps a full turning
-  circle clear, so two columns passing in lanes closer than about four tiles weave round each
-  other where they could simply drive past (`pictures/thirty.png`).
+- **Oncoming traffic** is passed on hull width when it is driving straight past (courses
+  within about 35 degrees of opposite), which needs lanes at least 3.2 tiles apart for tanks.
+  Closer than that, or meeting at more of an angle, a vehicle still wants a full turning
+  circle clear and swerves. An earlier version always did, and two columns in neighbouring
+  lanes wove round each other.
 - **Steering still makes small corrections.** Counting reversals of turn direction within four
-  ticks, the fork is lower than 2.1.61 where 2.1.61 jams and higher where it does not: 61
-  against 30 with twelve tanks, 301 against 0 with thirty (where upstream's tanks are driving
-  dead straight and then stuck). The teleport jitter is gone; whether dense groups look wobbly
-  is unverified by eye.
+  ticks, the fork is lower than 2.1.61 where 2.1.61 jams and higher where it does not: 62
+  against 30 with twelve tanks, 238 against 0 with thirty (where upstream's tanks drive dead
+  straight and then sit stuck). In the fork nearly all of it happens while tanks thread into
+  a block that is already half parked. The teleport jitter is gone; whether a dense arrival
+  looks wobbly is unverified by eye.
 - **A slot in the middle of a block that is already parked** can be out of reach: the gap
   between two parked tanks is just wide enough, and a late arrival does not always find it. It
   then asks the mod's pathfinder, which wants two clear tiles either side and finds nothing,

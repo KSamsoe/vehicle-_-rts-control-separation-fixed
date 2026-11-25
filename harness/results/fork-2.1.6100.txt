@@ -1,20 +1,20 @@
 build: dist
                                funnel same_point    head_on     parked   crossing     circle    regroup        big       cars     convoy   corridor      rocks        hug     thirty     follow
 ended                        all_done   all_done   all_done   all_done   all_done   all_done   all_done   all_done   all_done   all_done   all_done   all_done   all_done   all_done   deadlock
-seconds_until_all_done            6.3       10.6        6.3        5.6        6.3        5.4        3.3       16.7        3.7       11.5        7.1        5.7       10.6       27.8      never
-reached_slot                      4/5        1/5        6/6        2/2        6/6        5/5        3/5      10/12        6/6        0/5        4/4        1/2        2/2      20/30        0/3
+seconds_until_all_done            6.3       10.6        6.1        5.6        6.3        6.2        3.3       16.7        3.8       11.5        9.1        5.7       10.6       28.7      never
+reached_slot                      4/5        1/5        6/6        2/2        6/6        5/5        3/5      10/12        6/6        0/5        4/4        1/2        2/2      22/30        0/3
 still_driving_at_end                0          0          0          0          0          0          0          0          0          0          0          0          0          0          2
-min_hull_gap                    0.585      0.631      0.907      1.367      0.778      0.471      0.660      0.628      0.632      1.596      0.627      0.892      4.306      0.477      0.502
+min_hull_gap                    0.585      0.631      0.909      1.367      0.778      0.532      0.660      0.636      0.632      1.596      0.463      0.892      4.306      0.483      0.502
 final_overlapping_pairs             0          0          0          0          0          0          0          0          0          0          0          0          0          0          0
 overlap_pair_ticks                  0          0          0          0          0          0          0          0          0          0          0          0          0          0          0
 contact_pair_ticks                  0          0          0          0          0          0          0          0          0          0          0          0          0          0          0
-crowd_pair_ticks                    2          0          0          0          0          5          0          0          0          0          0          0          0         16         11
+crowd_pair_ticks                    2          0          0          0          0          3          0          0          0          0          6          0          0         13         11
 teleport_ticks                      0          0          0          0          0          0          0          0          0          0          0          0          0          0          0
 teleport_distance                0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00
-speed_jerks                        29         47         37          5         33         36         14        104         53         10         35          4          8        390          9
+speed_jerks                        29         47         39          5         33         51         14        104         55         10         49          4          8        411          9
 gear_flips                          0          0          0          0          0          0          0          0          0          0          0          0          0          0          0
-steer_flips                        17         20          9          6         12         21          4         88          6          2         26          1          2        463          6
-steer_twitches                     10         11          2          6          9         12          4         61          3          1         20          1          0        301          2
+steer_flips                        17         20         11          6         12         20          4         90          6          2         30          1          2        353          6
+steer_twitches                     10         11          2          6          9         10          4         62          3          1         21          1          0        238          2
 impact_hits                         0          0          0          0          0          0          0          0          0          0          0          0          0          0          0
 impact_damage                       0          0          0          0          0          0          0          0          0          0          0          0          0          0          0
 destroyed                           0          0          0          0          0          0          0          0          0          0          0          0          0          0          0
