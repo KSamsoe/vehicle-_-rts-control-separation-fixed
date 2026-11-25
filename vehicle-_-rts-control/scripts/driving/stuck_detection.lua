@@ -205,6 +205,18 @@ return function(driving)
     end
 
     
+    -- Fork: standing still because of traffic is not being stuck. Separation holds a vehicle
+    -- on purpose while another passes; only if that goes on far too long does it count.
+    if driving.separation and driving.separation.is_waiting(state) then
+      state.stuck_ticks = 0
+      state.stuck_points = 0
+      state.stationary_ticks = 0
+      state.pos_10s_check = nil
+      state.last_eval_pos = nil
+      state.last_stuck_tick = game.tick
+      return 0
+    end
+
     local curr_pos = vehicle.position
     local goal_pos = state.goal
     local curr_goal_dist = math.sqrt((curr_pos.x - goal_pos.x)^2 + (curr_pos.y - goal_pos.y)^2)
@@ -225,6 +237,15 @@ return function(driving)
     
     
     
+    -- Fork: the thresholds below (moved less than 0.10 tiles = stationary) were written for
+    -- one evaluation every 20 ticks, but this function is also reached every tick through
+    -- has_active_aura_goal. At one tick apart any vehicle slower than 0.1 tiles per tick
+    -- counted as stationary and was "rescued" while still driving. Evaluate on the intended
+    -- cadence and reuse the last score in between.
+    if state.last_stuck_tick and (game.tick - state.last_stuck_tick) < 20 then
+      return state.stuck_level or 0
+    end
+
     local is_macro_severe = false
     if not state.pos_10s_check then
       state.pos_10s_check = {

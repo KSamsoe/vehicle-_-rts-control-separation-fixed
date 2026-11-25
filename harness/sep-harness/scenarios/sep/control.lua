@@ -254,10 +254,8 @@ local function measure(tick)
         if t.still < DONE_STILL then all_done = false end
         if t.still < DEADLOCK_STILL then all_still = false end
       end
-      if tick % 10 == 0 then
-        trace[#trace + 1] = string.format("%d,%d,%.3f,%.3f,%.4f,%.4f,%s,%.2f",
-          tick, i, p.x, p.y, o, v, tostring(t.driving or false), t.dist or -1)
-      end
+      trace[#trace + 1] = string.format("%d,%d,%.3f,%.3f,%.4f,%.4f,%s,%.2f",
+        tick, i, p.x, p.y, o, v, tostring(t.driving or false), t.dist or -1)
     end
   end
 
@@ -268,7 +266,18 @@ local function measure(tick)
         local gap = geom.gap(hulls[i], hulls[j])
         if not m.min_gap or gap < m.min_gap then m.min_gap = gap end
         if gap < 0 then bump("overlap_pair_ticks") end
-        if gap < CONTACT_GAP then bump("contact_pair_ticks") end
+        if gap < CONTACT_GAP then
+          bump("contact_pair_ticks")
+          local key = i .. "-" .. j
+          S.contact_seen = S.contact_seen or {}
+          if not S.contact_seen[key] or tick - S.contact_seen[key] > 60 then
+            local a, b = S.tanks[i].entity, S.tanks[j].entity
+            events[#events + 1] = string.format("%d,%d,contact,with=%d gap=%.3f a=(%.2f %.2f o%.3f v%.3f) b=(%.2f %.2f o%.3f v%.3f) centre=%.2f",
+              tick, i, j, gap, a.position.x, a.position.y, a.orientation, a.speed, b.position.x, b.position.y, b.orientation, b.speed,
+              math.sqrt((a.position.x - b.position.x) ^ 2 + (a.position.y - b.position.y) ^ 2))
+          end
+          S.contact_seen[key] = tick
+        end
         if gap < CROWD_GAP then bump("crowd_pair_ticks") end
       end
     end

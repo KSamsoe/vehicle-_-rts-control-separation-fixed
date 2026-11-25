@@ -688,6 +688,9 @@ return function(driving)
         local dy = wpt.y - vehicle.position.y
         
         local target_orient = (math.atan2(dx, -dy) / (2 * math.pi)) % 1.0
+        if state.sep and state.sep.bias and state.sep.tick == game.tick then
+          target_orient = (target_orient + state.sep.bias) % 1.0
+        end
         local diff = (target_orient - vehicle.orientation + 0.5) % 1.0 - 0.5
         local abs_diff = math.abs(diff)
         
@@ -714,6 +717,11 @@ return function(driving)
       state.target_speed = nil
     end
 
+    -- Separation: never faster than we can stop short of whatever is in front of us.
+    local sep = state.sep
+    if sep and sep.cap and sep.tick == game.tick and sep.cap < speed then
+      speed = sep.cap
+    end
     return speed, false, is_actively_braking
   end
 
@@ -861,6 +869,10 @@ return function(driving)
     
     local is_overshot = false
     local max_overshot_dist = (mtype == "flying") and 10.0 or 4.0
+    if mtype ~= "flying" and state.sep and state.sep.tick == game.tick and math.abs(state.sep.bias or 0) > 0.02
+       and state.path and #state.path > 1 then
+      max_overshot_dist = 9.0
+    end
     if mtype == "flying" then
       
       if not state.closest_range or range < state.closest_range then
@@ -1129,15 +1141,31 @@ return function(driving)
     if state.is_spider then
       vehicle.orientation = target_orient
     else
-      
+      -- Separation: steer round traffic by offsetting the heading, not by being shoved.
+      local sep = state.sep
+      if sep and sep.bias and sep.bias ~= 0 and sep.tick == game.tick then
+        target_orient = (target_orient + sep.bias) % 1.0
+      end
       local diff = (target_orient - vehicle.orientation + 0.5) % 1.0 - 0.5
       
       local max_turn_step = 0.04
+      local new_orient
       if math.abs(diff) <= max_turn_step then
-        vehicle.orientation = target_orient
+        new_orient = target_orient
       else
         
-        vehicle.orientation = (vehicle.orientation + (diff > 0 and max_turn_step or -max_turn_step)) % 1.0
+        new_orient = (vehicle.orientation + (diff > 0 and max_turn_step or -max_turn_step)) % 1.0
+      end
+      -- The game does not collision-check orientation writes. Turning a hull into the
+      -- vehicle beside it freezes both, so check first and try a smaller turn.
+      local can_turn = driving.separation and driving.separation.can_turn_to
+      if can_turn and not can_turn(state, vehicle, new_orient) then
+        local half = (vehicle.orientation + (diff > 0 and 1 or -1) * math.min(math.abs(diff), max_turn_step) * 0.25) % 1.0
+        if can_turn(state, vehicle, half) then
+          vehicle.orientation = half
+        end
+      else
+        vehicle.orientation = new_orient
       end
     end
   end
@@ -1284,6 +1312,13 @@ return function(driving)
     end
 
     
+    -- Separation: look at the vehicles around us before choosing a speed and a heading.
+    if driving.separation and not is_spider and waypoint and waypoint.x then
+      if driving.separation.update(state, vehicle, waypoint, range) then
+        return true
+      end
+    end
+
     local target_speed, out_of_fuel, is_approaching_wait_wpt = calculate_navigation_target_speed(state, vehicle, range)
     
     if out_of_fuel then return true end

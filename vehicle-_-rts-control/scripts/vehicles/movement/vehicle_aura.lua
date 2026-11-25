@@ -397,223 +397,15 @@ return function(common_vehicle)
     
     
     
-    if stuck_level >= 4 then
-      
-      if state.aura_render_id and state.aura_render_id.valid then
-        state.aura_render_id.destroy()
-        state.aura_render_id = nil
-      end
-
-      
-      local search_radius = v_size_a + 2.0
-      local nearby = surface.find_entities_filtered{
-        position = pos_a,
-        radius = search_radius,
-        type = {"car", "spider-vehicle"},
-      }
-
-      local obb_a_base = get_obb(pos_a, v_w_a, v_h_a, vehicle.orientation, 0.2)
-      local physical_touch_count = 1
-      local carte_blanche_unit = vehicle.unit_number
-
-      
-      for _, other in pairs(nearby) do
-        if other.valid and other.unit_number ~= vehicle.unit_number then
-          if not is_flying_or_spider(other) then
-            local other_state = mod.vehicles[other.unit_number]
-            local driver_other = other.get_driver()
-            local is_other_player_manual = is_real_player_driver(driver_other) and (not (other_state and other_state.path and #other_state.path > 0))
-
-            if not is_other_player_manual then
-              if not other_state then
-                local sensor_cnt = (AD_sensors and AD_sensors.sensor_list and #AD_sensors.sensor_list > 0 and #AD_sensors.sensor_list) or 1
-                other_state = {
-                  id = other.unit_number,
-                  entity = other,
-                  unit_number = other.unit_number,
-                  surface = other.surface,
-                  tick_distributor = other.unit_number % sensor_cnt,
-                  cleanup_after_tick = game.tick + 180,
-                }
-                mod.vehicles[other.unit_number] = other_state
-              end
-
-              local pos_b = other.position
-              local dist_ab = math.sqrt((pos_b.x - pos_a.x)^2 + (pos_b.y - pos_a.y)^2)
-              local m_b = common_vehicle.master_get_vehicle_metrics(other, other_state)
-              local v_w_b = m_b and m_b.width or 3.0
-              local v_h_b = m_b and m_b.height or 3.0
-              local v_size_b = m_b and m_b.size or 3.0
-              local max_center_margin_b = (v_size_a + v_size_b) / 2.0 + 2.0
-
-              local is_same_convoy = (state.drive_mode == "convoy" and other_state and other_state.drive_mode == "convoy" and state.convoy_id == other_state.convoy_id)
-
-              if dist_ab <= max_center_margin_b and not is_same_convoy then
-                local obb_b_base = get_obb(pos_b, v_w_b, v_h_b, other.orientation, 0.2)
-                local is_contact = check_obb_intersection(obb_a_base, obb_b_base)
-                if is_contact then
-                  physical_touch_count = physical_touch_count + 1
-                  if other.unit_number < carte_blanche_unit then
-                    carte_blanche_unit = other.unit_number
-                  end
-                end
-              end
-            end
-          end
-        end
-      end
-
-      
-      local is_cluster_jam = (physical_touch_count >= 3)
-      local has_carte_blanche = is_cluster_jam and (vehicle.unit_number == carte_blanche_unit)
-      local was_in_touch = (state.touch_push_ticks and state.touch_push_ticks > 0)
-      local any_touch_found = false
-
-      
-      for _, other in pairs(nearby) do
-        if other.valid and other.unit_number ~= vehicle.unit_number then
-          if not is_flying_or_spider(other) then
-            local other_state = mod.vehicles[other.unit_number]
-            local driver_b = other.get_driver()
-            local is_b_player_manual = is_real_player_driver(driver_b) and (not (other_state and other_state.path and #other_state.path > 0))
-
-            if not is_b_player_manual then
-              local pos_b = other.position
-              local m_b = common_vehicle.master_get_vehicle_metrics(other, other_state)
-              local v_w_b = m_b and m_b.width or 3.0
-              local v_h_b = m_b and m_b.height or 3.0
-              local v_size_b = m_b and m_b.size or 3.0
-
-              local cdx = pos_b.x - pos_a.x
-              local cdy = pos_b.y - pos_a.y
-              local cdist = math.sqrt(cdx * cdx + cdy * cdy)
-              local max_center_margin = (v_size_a + v_size_b) / 2.0 + 2.0
-
-              local is_severe_b = (other_state and other_state.stuck_level and other_state.stuck_level >= 380) or false
-              local is_other_rescue_routing = (other_state and other_state.is_rescue_routing) or false
-              local is_rescue_mode = is_cluster_jam or is_severe_a or is_severe_b or state.is_rescue_routing or is_other_rescue_routing or has_carte_blanche
-
-              if cdist <= max_center_margin then
-                local trigger_margin = is_rescue_mode and 0.8 or 0.1
-                local obb_a_trigger = get_obb(pos_a, v_w_a, v_h_a, vehicle.orientation, trigger_margin)
-                local obb_b_trigger = get_obb(pos_b, v_w_b, v_h_b, other.orientation, trigger_margin)
-                local is_trigger_touch, _, _ = check_obb_intersection(obb_a_trigger, obb_b_trigger)
-
-                local push_margin = is_rescue_mode and 0.8 or 0.2
-                local obb_a_push = get_obb(pos_a, v_w_a, v_h_a, vehicle.orientation, push_margin)
-                local obb_b_push = get_obb(pos_b, v_w_b, v_h_b, other.orientation, push_margin)
-                local is_intersecting, overlap_depth, push_axis = check_obb_intersection(obb_a_push, obb_b_push)
-
-                local touch_found = false
-                local max_overlap = 0
-
-                local is_both_in_hot_push = (state.touch_push_ticks and state.touch_push_ticks > 0)
-                                        and (other_state and other_state.touch_push_ticks and other_state.touch_push_ticks > 0)
-                local is_other_parked = other_state and other_state.arrived and (not other_state.path or #other_state.path == 0)
-
-                if is_trigger_touch then
-                  touch_found = true
-                  any_touch_found = true
-                  max_overlap = math.max(0.1, overlap_depth)
-                  state.touch_push_ticks = 20
-                  if other_state and not is_other_parked then
-                    other_state.touch_push_ticks = 20
-                  end
-                elseif is_both_in_hot_push and is_intersecting then
-                  touch_found = true
-                  any_touch_found = true
-                  max_overlap = overlap_depth
-                end
-
-                if touch_found and max_overlap >= 0.01 then
-                  local nx, ny
-                  if push_axis and (push_axis.x ~= 0 or push_axis.y ~= 0) then
-                    nx = push_axis.x
-                    ny = push_axis.y
-                    if (nx * cdx + ny * cdy) < 0 then
-                      nx = -nx
-                      ny = -ny
-                    end
-                  elseif cdist >= 0.001 then
-                    nx = cdx / cdist
-                    ny = cdy / cdist
-                  else
-                    local rand_angle = math.random() * 2 * math.pi
-                    nx = math.cos(rand_angle)
-                    ny = math.sin(rand_angle)
-                  end
-
-                  local push_step = is_rescue_mode and math.min(0.10, math.max(0.03, max_overlap * 0.40)) or math.min(0.05, math.max(0.02, max_overlap * 0.30))
-
-                  if not state.is_spider and vehicle.speed and math.abs(vehicle.speed) > 0.005 then
-                    vehicle.speed = vehicle.speed * 0.5
-                  end
-                  if other and other.valid and not (other_state and other_state.is_spider) and other.speed and math.abs(other.speed) > 0.005 then
-                    other.speed = other.speed * 0.5
-                  end
-
-                  local base_angle = math.atan2(ny, nx)
-                  local angle_offsets = {0, math.pi / 6, -math.pi / 6, math.pi / 3, -math.pi / 3, math.pi / 2, -math.pi / 2}
-                  local moved = false
-
-                  
-                  for _, ang_off in ipairs(angle_offsets) do
-                    local test_ang = base_angle + ang_off
-                    local test_nx = math.cos(test_ang) * push_step
-                    local test_ny = math.sin(test_ang) * push_step
-                    local cand_pos_b = {
-                      x = pos_b.x + test_nx,
-                      y = pos_b.y + test_ny
-                    }
-                    local partner_a = vehicle and vehicle.unit_number
-                    if not is_other_parked and Validator and Validator.is_valid_aura_shift(other.surface, cand_pos_b, other, partner_a, mtype) then
-                      other.teleport(cand_pos_b)
-                      moved = true
-                      state.touch_push_ticks = 20
-                      if other_state then
-                        other_state.touch_push_ticks = 20
-                      end
-                      break
-                    end
-                  end
-
-                  
-                  if not moved then
-                    for _, ang_off in ipairs(angle_offsets) do
-                      local test_ang = base_angle + ang_off
-                      local test_nx = math.cos(test_ang) * push_step
-                      local test_ny = math.sin(test_ang) * push_step
-                      local cand_pos_a = {
-                        x = pos_a.x - test_nx,
-                        y = pos_a.y - test_ny
-                      }
-                      local partner_b = other and other.unit_number
-                      if Validator and Validator.is_valid_aura_shift(vehicle.surface, cand_pos_a, vehicle, partner_b, mtype) then
-                        vehicle.teleport(cand_pos_a)
-                        moved = true
-                        state.touch_push_ticks = 20
-                        if other_state and not is_other_parked then
-                          other_state.touch_push_ticks = 20
-                        end
-                        break
-                      end
-                    end
-                  end
-                end
-              end
-            end
-          end
-        end
-      end
-
-      
-      if was_in_touch and not any_touch_found then
-        state.touch_push_ticks = nil
-        if AD_driving and AD_driving.reset_stuck then
-          AD_driving.reset_stuck(state, vehicle)
-        end
-      end
+    -- Fork: upstream pushed touching vehicles apart here with teleport() and halved their
+    -- speed every tick. Vehicles now keep apart while driving (scripts/driving/separation.lua),
+    -- which also unpins hulls that already overlap, so nothing is left to do at this point
+    -- except drop the old marker.
+    if state.aura_render_id and state.aura_render_id.valid then
+      state.aura_render_id.destroy()
+      state.aura_render_id = nil
     end
+    state.touch_push_ticks = nil
 
     
     
@@ -673,7 +465,9 @@ return function(common_vehicle)
         }
         local cur_d = pull_dist or math.sqrt((rescue_pt.x - pos_a.x)^2 + (rescue_pt.y - pos_a.y)^2)
         local cand_d = math.sqrt((rescue_pt.x - cand_pos.x)^2 + (rescue_pt.y - cand_pos.y)^2)
-        if cand_d < cur_d then
+        -- Fork: the rescue pull must not drag a hull into another vehicle or an obstacle.
+        -- The game does not check teleports, and overlapping hulls cannot move at all.
+        if cand_d < cur_d and Validator.is_valid_aura_shift(surface, cand_pos, vehicle, nil, mtype) then
           vehicle.teleport(cand_pos)
           pos_a = cand_pos
         end

@@ -1,0 +1,639 @@
+-- Vehicle separation while driving.
+--
+-- Upstream's "aura" only woke up once a vehicle had already stopped moving, and then pushed
+-- vehicles apart with teleport(). Nothing looked at other vehicles when choosing a speed or a
+-- heading, so vehicles drove into each other first. Worse, the steering writes orientation
+-- directly and the game does not collision-check that write: a vehicle turning next to another
+-- ends up with overlapping hulls, and the game then refuses to move either of them.
+--
+-- This module makes each driven vehicle look ahead every tick:
+--   * it needs room to turn, so it keeps its whole turning circle clear of other vehicles
+--     (of a parked vehicle's actual hull; of a moving vehicle's turning circle too)
+--   * it predicts where its neighbours will be, and if its path runs into one of them it
+--     picks the smallest change of heading that goes round, and stays with it until it is past
+--   * it caps its speed so it can stop short of anything in front of it
+--   * near its goal, if a parked vehicle is in the way, it parks where it is instead of pushing
+--
+-- Who gives way: a parked or player-driven vehicle never does. Between two driven vehicles the
+-- one with the higher unit number steers round the other, and brakes earlier. Traffic going
+-- the same way is followed, not overtaken.
+--
+-- Nothing here calls teleport() except unpin(), which only acts on hulls that already overlap
+-- (the game has frozen them and driving cannot fix that).
+
+local Geometry = require("scripts.vehicles.movement.aura_geometry")
+local Validator = require("scripts.vehicle_groups.validator")
+
+local TWO_PI = 2 * math.pi
+local INF = math.huge
+
+-- Tuning. Distances in tiles, times in ticks, speeds in tiles per tick.
+local MARGIN = 0.45            -- space kept beyond touching distance when steering round
+local RELEASE_MARGIN = 0.5     -- extra clearance the straight path needs before a swerve ends
+local CONTACT_MARGIN = 0.1     -- this close to touching distance counts as touching, for braking
+local SCAN_INTERVAL = 6        -- ticks between neighbour searches
+local SCAN_BASE = 12           -- search radius at a standstill
+local SCAN_MAX = 64
+local COMFORT_BUFFER = 0.9     -- room left in front when stopping behind something
+local YIELDER_BUFFER = 0.25    -- same, behind a vehicle that is meant to give way to us
+local ASSIST_MAX = 0.012       -- strongest extra braking we add on top of the engine's
+local SWITCH_TICKS = 6         -- a different heading must stay the best this long before we take it
+local RELEASE_TICKS = 8        -- the straight path must stay clear this long before a swerve ends
+local BIAS_RISE = 0.012        -- how fast the steering offset may grow, orientation per tick
+local BIAS_FALL = 0.006        -- and how fast it relaxes back
+local IMPATIENT_TICKS = 75     -- held this long by a vehicle that should give way: go round it
+local SETTLE_TICKS = 40        -- held this long by a parked vehicle near the goal: park here
+local GIVE_UP_TICKS = 420      -- held this long anywhere: hand over to stuck detection
+local PROBE_TTL = 30           -- how long a "that way is blocked by terrain" answer is trusted
+local CREEP = 0.03             -- below this a speed cap means "stop and wait"
+local DEBUG = false
+
+-- Heading changes tried when the path is blocked, smallest first, right before left.
+local OFFSETS = {}
+for _, k in ipairs({1, 2, 3, 4, 5, 6, 8}) do
+  OFFSETS[#OFFSETS + 1] = k / 24
+  OFFSETS[#OFFSETS + 1] = -k / 24
+end
+
+local dims = {}
+local function dims_of(entity)
+  local name = entity.name
+  local d = dims[name]
+  if not d then
+    local cb = entity.prototype.collision_box
+    local hw = math.abs(cb.right_bottom.x - cb.left_top.x) / 2
+    local hl = math.abs(cb.right_bottom.y - cb.left_top.y) / 2
+    d = {hw = hw, hl = hl, w = hw * 2, l = hl * 2, r = math.sqrt(hw * hw + hl * hl)}
+    dims[name] = d
+  end
+  return d
+end
+
+local function is_enabled()
+  local s = settings.global["autodrive-separation-enabled"]
+  return not s or s.value
+end
+
+local function is_flying_or_spider(entity_or_state)
+  return AD_vehicle and AD_vehicle.is_flying_or_spider and AD_vehicle.is_flying_or_spider(entity_or_state) or false
+end
+
+-- Time until a point moving at (vx, vy) from (px, py) is too close to neighbour n.
+-- 0 if it already is and is still closing, INF if it never will be.
+--
+-- A moving neighbour is a circle (it may turn) that keeps its velocity. A parked one is its
+-- hull, grown by our own turning radius: a box in its own frame.
+local function time_to_hit(px, py, vx, vy, n, extra)
+  if n.parked then
+    local rx, ry = px - n.x, py - n.y
+    local lx = rx * n.sx + ry * n.sy          -- across its hull
+    local ly = rx * n.fx + ry * n.fy          -- along its hull
+    local lvx = vx * n.sx + vy * n.sy
+    local lvy = vx * n.fx + vy * n.fy
+    local ex, ey = n.box_x + extra, n.box_y + extra
+    if math.abs(lx) < ex and math.abs(ly) < ey then
+      if -(lx * lvx + ly * lvy) > 1e-6 then return 0 end
+      return INF
+    end
+    local t_in, t_out = -INF, INF
+    if math.abs(lvx) < 1e-9 then
+      if math.abs(lx) >= ex then return INF end
+    else
+      local a, b = (-ex - lx) / lvx, (ex - lx) / lvx
+      if a > b then a, b = b, a end
+      if a > t_in then t_in = a end
+      if b < t_out then t_out = b end
+    end
+    if math.abs(lvy) < 1e-9 then
+      if math.abs(ly) >= ey then return INF end
+    else
+      local a, b = (-ey - ly) / lvy, (ey - ly) / lvy
+      if a > b then a, b = b, a end
+      if a > t_in then t_in = a end
+      if b < t_out then t_out = b end
+    end
+    if t_in > t_out or t_out < 0 then return INF end
+    return t_in > 0 and t_in or 0
+  end
+
+  local dx, dy = n.x - px, n.y - py
+  local rvx, rvy = vx - n.vx, vy - n.vy
+  local closing = dx * rvx + dy * rvy
+  local reach = n.reach + extra
+  local c = dx * dx + dy * dy - reach * reach
+  if c <= 0 then
+    if closing > 1e-6 then return 0 end
+    return INF
+  end
+  if closing <= 0 then return INF end
+  local a = rvx * rvx + rvy * rvy
+  if a < 1e-10 then return INF end
+  local disc = closing * closing - a * c
+  if disc < 0 then return INF end
+  return (closing - math.sqrt(disc)) / a
+end
+
+-- Is the point (x, y) somewhere we could not stand because of neighbour n?
+local function covers(n, x, y, extra)
+  local rx, ry = x - n.x, y - n.y
+  if n.parked then
+    return math.abs(rx * n.sx + ry * n.sy) < n.box_x + extra and math.abs(rx * n.fx + ry * n.fy) < n.box_y + extra
+  end
+  local reach = n.reach + extra
+  return rx * rx + ry * ry < reach * reach
+end
+
+local function scan(sep, vehicle, pos, stop_dist)
+  local tick = game.tick
+  if sep.near and sep.scan_tick and (tick - sep.scan_tick) < SCAN_INTERVAL then return end
+  sep.scan_tick = tick
+  local found = vehicle.surface.find_entities_filtered{
+    position = pos,
+    radius = math.min(SCAN_MAX, SCAN_BASE + stop_dist),
+    type = "car",
+  }
+  local near = {}
+  local my_id = vehicle.unit_number
+  local my_force = vehicle.force
+  for i = 1, #found do
+    local e = found[i]
+    if e.unit_number ~= my_id and not is_flying_or_spider(e) and not my_force.is_enemy(e.force) then
+      near[#near + 1] = e
+    end
+  end
+  sep.near = near
+end
+
+-- One reading of every neighbour for this tick.
+local function observe(sep, state, my_id, my_d, my_vx, my_vy, my_speed)
+  local list = {}
+  local near = sep.near
+  local vehicles = mod.vehicles
+  local impatient = sep.impatient
+  local tick = game.tick
+  for i = 1, #near do
+    local e = near[i]
+    if e.valid then
+      local p, o, s = e.position, e.orientation, e.speed or 0
+      local a = o * TWO_PI
+      local fx, fy = math.sin(a), -math.cos(a)
+      local d = dims_of(e)
+      local id = e.unit_number
+      local ns = vehicles and vehicles[id]
+      local driven = (ns and ns.path and #ns.path > 0 and not ns.arrived) and true or false
+      local same_convoy = driven and state.drive_mode == "convoy" and ns.drive_mode == "convoy"
+        and state.convoy_id ~= nil and state.convoy_id == ns.convoy_id
+      local ns_speed = math.abs(s)
+      local n = {
+        e = e, id = id, x = p.x, y = p.y, o = o,
+        vx = fx * s, vy = fy * s,
+        fx = fx, fy = fy, sx = -fy, sy = fx,
+        hw = d.hw, hl = d.hl, w = d.w, l = d.l, r = d.r,
+        driven = driven,
+        same_convoy = same_convoy,
+        parked = (not driven) and ns_speed < 0.01,
+      }
+      -- Centre distance at which we count as touching a vehicle that can still turn: both
+      -- turning circles. Inside a convoy, nose to tail in one line.
+      if same_convoy then
+        n.reach = math.max(my_d.hl, my_d.hw) + math.max(d.hl, d.hw)
+      else
+        n.reach = my_d.r + d.r
+      end
+      n.box_x = d.hw + my_d.r
+      n.box_y = d.hl + my_d.r
+
+      -- Does it give way to us? Only a driven vehicle with a higher unit number does, and
+      -- only until we have lost patience with it.
+      local is_impatient = (impatient and impatient[id] and impatient[id] > tick) and true or false
+      n.yields = driven and id > my_id and not is_impatient
+      -- Do we steer round it? Not inside a convoy, not if it gives way to us, and not if it
+      -- is traffic going our way: that we follow (the speed cap drops us in behind it).
+      if same_convoy or n.yields then
+        n.avoid = false
+      else
+        n.avoid = true
+        if driven and not is_impatient and ns_speed > 0.03 and my_speed > 0.03 then
+          local along = (n.vx * my_vx + n.vy * my_vy) / (ns_speed * my_speed)
+          if along > 0.7 and ns_speed > my_speed * 0.5 then
+            n.avoid = false
+          end
+        end
+      end
+      list[#list + 1] = n
+    end
+  end
+  return list
+end
+
+-- How far we can travel from (px, py) along (dx, dy) at speed v before we are too close to one
+-- of the neighbours we steer round. t0 shifts moving neighbours forward in time first.
+local function free_run(px, py, dx, dy, v, list, extra, limit, t0)
+  local best, who = limit, nil
+  local vx, vy = dx * v, dy * v
+  for i = 1, #list do
+    local n = list[i]
+    if n.avoid then
+      local nx, ny = n.x, n.y
+      if t0 and t0 > 0 and not n.parked then
+        n.x, n.y = nx + n.vx * t0, ny + n.vy * t0
+      end
+      local dist = time_to_hit(px, py, vx, vy, n, extra) * v
+      n.x, n.y = nx, ny
+      if dist < best then best, who = dist, n end
+    end
+  end
+  return best, who
+end
+
+-- Is the ground at `point` somewhere this vehicle could be (ignoring other vehicles)?
+local function world_clear(vehicle, state, point, my_r)
+  local surface = vehicle.surface
+  if AD_collision and AD_collision.is_water_tile and AD_collision.is_water_tile(surface, point) then
+    return false
+  end
+  local avoid_rocks, avoid_trees
+  if AD_vehicle and AD_vehicle.master_get_vehicle_buffer then
+    local _, _, _, _, rocks, trees = AD_vehicle.master_get_vehicle_buffer(vehicle, state)
+    avoid_rocks, avoid_trees = rocks, trees
+  end
+  local opts = {mtype = "ground", ignore_vehicles = true, avoid_rocks = avoid_rocks, avoid_trees = avoid_trees}
+  local found = surface.find_entities_filtered{position = point, radius = my_r + 1.5}
+  for i = 1, #found do
+    local ent = found[i]
+    if ent.valid and ent.type ~= "car" and AD_collision and AD_collision.master_is_obstacle(ent, vehicle, opts) then
+      if Validator.dist_to_bbox(point, ent) < my_r then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+local function hull(pos, d, orientation, margin)
+  return Geometry.get_obb(pos, d.w, d.l, orientation, margin)
+end
+
+-- Hulls that already overlap cannot be driven apart: the game blocks every move. This is the
+-- one case that still needs a positional shift. The vehicle that gives way moves, a little
+-- per tick, straight out along the axis of least overlap.
+local function unpin(state, vehicle, pos, my_d, list, my_id)
+  for i = 1, #list do
+    local n = list[i]
+    local dx, dy = n.x - pos.x, n.y - pos.y
+    if dx * dx + dy * dy < (my_d.r + n.r) ^ 2 then
+      local mine = hull(pos, my_d, vehicle.orientation, 0)
+      local theirs = hull({x = n.x, y = n.y}, n, n.o, 0)
+      local hit, depth, axis = Geometry.check_obb_intersection(mine, theirs)
+      if hit and depth > 0.02 and (not n.driven or n.id < my_id) then
+        local ax, ay
+        if axis and (axis.x ~= 0 or axis.y ~= 0) then
+          ax, ay = -axis.x, -axis.y          -- axis points from us to them
+        else
+          local len = math.sqrt(dx * dx + dy * dy)
+          if len > 0.001 then ax, ay = -dx / len, -dy / len else ax, ay = 1, 0 end
+        end
+        local step = math.min(0.08, depth + 0.02)
+        local target = {x = pos.x + ax * step, y = pos.y + ay * step}
+        if Validator.is_valid_aura_shift(vehicle.surface, target, vehicle, n.id, "ground") then
+          vehicle.teleport(target)
+          state.sep.unpinned_tick = game.tick
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+local function settle(state, vehicle)
+  state.has_reached_final_segment = true
+  if AD_driving and AD_driving.master_hold_vehicle_stop then
+    AD_driving.master_hold_vehicle_stop(state, vehicle, true)
+  end
+  local guard = 0
+  while state.path and #state.path > 0 and guard < 500 do
+    guard = guard + 1
+    if AD_path and AD_path.remove_path_segment then
+      AD_path.remove_path_segment(state)
+    else
+      table.remove(state.path, 1)
+    end
+  end
+  local sep = state.sep
+  if sep then
+    sep.hold_since, sep.hold_by, sep.bias, sep.swerve, sep.pick = nil, nil, 0, nil, nil
+  end
+end
+
+local function relax(sep)
+  local bias = sep.bias or 0
+  if bias > BIAS_FALL then
+    bias = bias - BIAS_FALL
+  elseif bias < -BIAS_FALL then
+    bias = bias + BIAS_FALL
+  else
+    bias = 0
+  end
+  sep.bias = bias
+  sep.swerve, sep.pick, sep.want, sep.want_since, sep.clear_since = nil, nil, nil, nil, nil
+  sep.hold_since, sep.hold_by = nil, nil
+end
+
+return function(driving)
+  local Sep = {}
+  driving.separation = Sep
+
+  -- Called once per tick for a vehicle that is following a path, before its speed and heading
+  -- are decided. Fills state.sep with:
+  --   bias   heading offset to add to the bearing of the next waypoint (orientation units)
+  --   cap    highest speed allowed this tick, or nil for no limit
+  -- Returns "parked" when the vehicle has just been parked short of an occupied goal, "skipped"
+  -- when it dropped a waypoint that a vehicle is sitting on, otherwise nil.
+  Sep.update = function(state, vehicle, waypoint, range)
+    local sep = state.sep
+    if not sep then
+      sep = {bias = 0}
+      state.sep = sep
+    end
+    local tick = game.tick
+    sep.cap = nil
+    sep.tick = tick
+
+    if not is_enabled() or state.is_spider or is_flying_or_spider(state) then
+      sep.bias = 0
+      sep.hold_since, sep.hold_by = nil, nil
+      return nil
+    end
+
+    local pos = vehicle.position
+    local speed = vehicle.speed or 0
+    local abs_speed = math.abs(speed)
+    local my_id = vehicle.unit_number
+    local my_d = dims_of(vehicle)
+    local my_r = my_d.r
+    local decel = (driving.master_get_vehicle_deceleration and driving.master_get_vehicle_deceleration(vehicle, state)) or 0.0016
+    local stop_dist = abs_speed * abs_speed / (2 * decel)
+
+    scan(sep, vehicle, pos, stop_dist)
+    if not sep.near or #sep.near == 0 then
+      relax(sep)
+      return nil
+    end
+
+    if sep.impatient then
+      for id, expires in pairs(sep.impatient) do
+        if expires <= tick then sep.impatient[id] = nil end
+      end
+      if not next(sep.impatient) then sep.impatient = nil end
+    end
+
+    local heading = vehicle.orientation * TWO_PI
+    local hx, hy = math.sin(heading), -math.cos(heading)
+    local list = observe(sep, state, my_id, my_d, hx * speed, hy * speed, abs_speed)
+    if #list == 0 then
+      relax(sep)
+      return nil
+    end
+
+    if unpin(state, vehicle, pos, my_d, list, my_id) then
+      sep.cap = 0
+      return nil
+    end
+
+    -- ---------------------------------------------------------------- steering
+    local wx, wy = waypoint.x - pos.x, waypoint.y - pos.y
+    local wlen = math.sqrt(wx * wx + wy * wy)
+    local chosen = 0
+    if wlen > 0.05 then
+      wx, wy = wx / wlen, wy / wlen
+      local eval_speed = math.max(abs_speed, 0.1)
+      local look = math.max(10, math.min(40, stop_dist + 8))
+      local need0 = math.min(look, wlen)
+
+      -- Is the way to the next waypoint clear of the vehicles we must steer round? Once we
+      -- have started to swerve it has to be clear by a wider margin, and stay clear, before
+      -- we stop: otherwise the heading would flick back and forth at the edge.
+      local margin0 = sep.swerve and (MARGIN + RELEASE_MARGIN) or MARGIN
+      local run0, who0 = free_run(pos.x, pos.y, wx, wy, eval_speed, list, margin0, need0)
+      local blocked = run0 < need0
+
+      -- If the blocker is sitting on the waypoint itself there is nothing to steer round to.
+      local sits_on_it = false
+      if blocked and who0 and covers(who0, waypoint.x, waypoint.y, MARGIN) then
+        sits_on_it = true
+        if state.path and #state.path > 1 and wlen < who0.reach + MARGIN + 3 then
+          local seg = state.path[1]
+          local plain = type(seg) == "table" and not (seg.is_loop_waypoint or seg.waypoint_id or seg.waypoint_idx
+            or seg.target_idx or seg.is_throat_out or seg.is_patrol_approach)
+          if plain and AD_path and AD_path.remove_path_segment then
+            AD_path.remove_path_segment(state)     -- head for the next waypoint instead
+            return "skipped"
+          end
+        end
+      end
+
+      if blocked and not sits_on_it then
+        sep.clear_since = nil
+        sep.swerve = true
+        local base = math.atan2(wy, wx)
+        local dev_look = math.max(6, 2 * (who0 and who0.reach or 2 * my_r) + 3)
+        local bad = sep.bad
+        local best_k, fallback_k, fallback_run = nil, nil, run0
+        local current_free = false
+        for k = 1, #OFFSETS do
+          if not (bad and bad[k] and bad[k] > tick) then
+            local a = base + OFFSETS[k] * TWO_PI
+            local cx, cy = math.cos(a), math.sin(a)
+            local run = free_run(pos.x, pos.y, cx, cy, eval_speed, list, MARGIN, dev_look)
+            if run >= dev_look then
+              local ok = true
+              if k ~= sep.pick then
+                -- free of vehicles: is the ground there usable?
+                local reach = math.min(dev_look, 2 * my_r + 1)
+                ok = world_clear(vehicle, state, {x = pos.x + cx * reach, y = pos.y + cy * reach}, my_r)
+                if not ok then
+                  bad = bad or {}
+                  bad[k] = tick + PROBE_TTL
+                  sep.bad = bad
+                end
+              end
+              if ok then
+                if k == sep.pick then current_free = true end
+                if not best_k then best_k = k end
+                if current_free or k > (sep.pick or 0) then break end
+              end
+            elseif run > fallback_run + 0.5 then
+              fallback_k, fallback_run = k, run
+            end
+          end
+        end
+        best_k = best_k or fallback_k
+
+        -- Stay with the heading we already picked while it is still free. Take a different
+        -- one only after it has been the better choice for a few ticks running.
+        local pick = sep.pick
+        if not pick or not current_free then
+          pick = best_k
+          sep.want, sep.want_since = nil, nil
+        elseif best_k and best_k ~= pick then
+          if sep.want ~= best_k then
+            sep.want, sep.want_since = best_k, tick
+          elseif tick - sep.want_since >= SWITCH_TICKS then
+            pick = best_k
+            sep.want, sep.want_since = nil, nil
+          end
+        else
+          sep.want, sep.want_since = nil, nil
+        end
+        sep.pick = pick
+        chosen = pick and OFFSETS[pick] or 0
+
+        if DEBUG and sep.dbg ~= pick then
+          sep.dbg = pick
+          log(string.format("[sep] t=%d id=%d (%.1f,%.1f) blocked by %s run0=%.2f/%.2f pick=%s",
+            tick, my_id, pos.x, pos.y, tostring(who0 and who0.id), run0, need0, tostring(chosen)))
+        end
+      elseif sep.swerve and not sits_on_it then
+        -- clear again: hold the swerve a moment longer, then let go
+        sep.clear_since = sep.clear_since or tick
+        if tick - sep.clear_since >= RELEASE_TICKS then
+          sep.swerve, sep.pick, sep.want, sep.want_since, sep.clear_since = nil, nil, nil, nil, nil
+        else
+          chosen = sep.pick and OFFSETS[sep.pick] or 0
+        end
+      else
+        sep.swerve, sep.pick, sep.want, sep.want_since, sep.clear_since = nil, nil, nil, nil, nil
+      end
+    end
+
+    local bias = sep.bias or 0
+    local toward_zero = math.abs(chosen) < math.abs(bias) and chosen * bias >= 0
+    local step = toward_zero and BIAS_FALL or BIAS_RISE
+    if chosen > bias + step then
+      bias = bias + step
+    elseif chosen < bias - step then
+      bias = bias - step
+    else
+      bias = chosen
+    end
+    sep.bias = bias
+
+    -- ---------------------------------------------------------------- speed
+    -- Along the way we are actually pointing, how far until we touch someone?
+    local mx, my = hx, hy
+    if speed < -0.005 then mx, my = -hx, -hy end
+    local probe_speed = math.max(abs_speed, 0.05)
+    local pvx, pvy = mx * probe_speed, my * probe_speed
+    local run, who = stop_dist + COMFORT_BUFFER + 6, nil
+    for i = 1, #list do
+      local n = list[i]
+      -- only what is ahead of us or alongside: the vehicle behind looks after its own nose
+      if (n.x - pos.x) * mx + (n.y - pos.y) * my > -0.5 then
+        -- a vehicle that gives way to us gets a smaller buffer, so of two vehicles closing on
+        -- each other it is always the one that starts braking first and drops back
+        local buffer = n.yields and YIELDER_BUFFER or COMFORT_BUFFER
+        local dist = time_to_hit(pos.x, pos.y, pvx, pvy, n, CONTACT_MARGIN) * probe_speed - buffer
+        if dist < run then run, who = dist, n end
+      end
+    end
+    local held_by = nil
+    if who then
+      local cap = run > 0 and math.sqrt(2 * decel * run) or 0
+      if cap < CREEP then
+        cap = 0
+        held_by = who
+      end
+      sep.cap = cap
+      -- The engine's own brakes are weak (a tank needs ~16 tiles from full speed). If that is
+      -- not enough to stop short, add braking rather than ram.
+      if abs_speed > cap + 0.01 then
+        local need = abs_speed * abs_speed / (2 * math.max(run + 0.2, 0.05))
+        if need > decel then
+          local extra = math.min(ASSIST_MAX, need) - decel
+          if extra > 0 then
+            local slower = math.max(0, abs_speed - extra)
+            vehicle.speed = speed >= 0 and slower or -slower
+          end
+        end
+      end
+    end
+
+    -- ---------------------------------------------------------------- waiting
+    if held_by then
+      if sep.hold_by ~= held_by.id or not sep.hold_since then
+        sep.hold_by = held_by.id
+        sep.hold_since = tick
+      end
+      local waited = tick - sep.hold_since
+
+      -- A parked vehicle is on our goal, or between us and a goal that is right here: this is
+      -- as close as it gets, so park.
+      local goal = (state.drive_mode == "convoy" and state.convoy_slot) or state.goal
+      local is_last_order = not state.is_patrol and not (state.order_queue and #state.order_queue > 0)
+        and not (state.pending_extensions and #state.pending_extensions > 0) and not state.is_rescue_routing
+      if goal and is_last_order and held_by.parked and waited >= SETTLE_TICKS then
+        local gx, gy = goal.x - pos.x, goal.y - pos.y
+        local settle_radius = 2 * held_by.reach + 1
+        if gx * gx + gy * gy <= settle_radius * settle_radius
+           and (covers(held_by, goal.x, goal.y, MARGIN) or not sep.pick) then
+          settle(state, vehicle)
+          return "parked"
+        end
+      end
+
+      -- A vehicle that should have given way is still sitting there: treat it as an obstacle.
+      if held_by.yields and waited >= IMPATIENT_TICKS then
+        sep.impatient = sep.impatient or {}
+        sep.impatient[held_by.id] = tick + 600
+      end
+    else
+      sep.hold_since, sep.hold_by = nil, nil
+    end
+
+    return nil
+  end
+
+  -- True while the vehicle is standing still on purpose because of traffic. Stuck detection
+  -- must not count that as being stuck (until it has gone on far too long).
+  Sep.is_waiting = function(state)
+    local sep = state and state.sep
+    if not (sep and sep.hold_since and sep.tick) then return false end
+    local tick = game.tick
+    if tick - sep.tick > 2 then return false end
+    return (tick - sep.hold_since) < GIVE_UP_TICKS
+  end
+
+  -- Would turning to `orientation` push this vehicle's hull into a neighbour's? The game does
+  -- not check orientation writes, so we have to.
+  Sep.can_turn_to = function(state, vehicle, orientation)
+    local sep = state.sep
+    if not (sep and sep.near and sep.tick == game.tick) then return true end
+    local pos = vehicle.position
+    local my_d = dims_of(vehicle)
+    local now, after
+    local near = sep.near
+    for i = 1, #near do
+      local e = near[i]
+      if e.valid then
+        local d = dims_of(e)
+        local p = e.position
+        local dx, dy = p.x - pos.x, p.y - pos.y
+        local reach = my_d.r + d.r + 0.15
+        if dx * dx + dy * dy < reach * reach then
+          now = now or hull(pos, my_d, vehicle.orientation, 0.05)
+          after = after or hull(pos, my_d, orientation, 0.05)
+          local theirs = hull(p, d, e.orientation, 0.05)
+          local hit_after, depth_after = Geometry.check_obb_intersection(after, theirs)
+          if hit_after then
+            local hit_now, depth_now = Geometry.check_obb_intersection(now, theirs)
+            if not hit_now or depth_after > depth_now then
+              return false
+            end
+          end
+        end
+      end
+    end
+    return true
+  end
+end
