@@ -100,6 +100,10 @@ nothing driven into scenery, and hulls are never closer than 0.46 tiles.
 scale. Each line is one vehicle from its start (dot) to where it ended (hull outline, white dot
 on the nose). Made with `harness/compare.py`.
 
+![Five tanks sent to slots round a rock: original left, fork right](pictures/funnel.png)
+
+![Three against three head on: original left, fork right](pictures/head_on.png)
+
 - `funnel.png`: the scenario from the video. The saw-tooth lines on the left are vehicles being
   teleported sideways. On the right one tank (blue) takes a long way round.
 - `head_on.png`, `corridor.png`: where the two groups meet, shoving on the left, swerves on the
