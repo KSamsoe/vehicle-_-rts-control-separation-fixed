@@ -1,0 +1,19 @@
+build: baseline
+                               funnel same_point    head_on     parked   crossing     circle    regroup
+ended                        deadlock   deadlock   all_done   all_done   all_done   all_done   deadlock
+seconds_until_all_done          never      never       53.5        5.0        6.7       17.8      never
+reached_slot                      0/5        2/5        5/6        2/2        6/6        4/5        1/5
+still_driving_at_end                1          2          0          0          0          0          2
+min_hull_gap                   -0.118     -0.069     -0.011      0.301     -0.072      0.003      0.000
+final_overlapping_pairs             1          0          0          0          0          0          0
+overlap_pair_ticks                947         10          1          0          5          0          0
+contact_pair_ticks               1288       1482         33          0         43         36       1348
+crowd_pair_ticks                 2883       5400       4770         24        421       2452       1651
+teleport_ticks                    651        651        102          0         65        829        108
+teleport_distance               29.87      53.42      10.93       0.00       3.90      64.41       3.42
+speed_jerks                       248        244        132          4         70        187         86
+gear_flips                          0          0         48          0          0          0          0
+steer_flips                        44         42         18          0         14         40         29
+impact_hits                      1127       1373         30          0         34         27       1298
+impact_damage                    2668       2635       1615          0       1001        590        588
+destroyed                           0          0          0          0          0          0          0

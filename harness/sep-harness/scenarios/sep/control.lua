@@ -1,0 +1,365 @@
+-- Separation scenarios. Spawns tanks on a lab surface, gives them move orders through the
+-- mod's own remote interface, and measures what the hulls do every tick.
+--
+--   --test-arg <case>     one of the names in `cases` below
+--
+-- Output (script-output/): sep_<case>.txt with key = value metrics, trace_<case>.csv.
+
+local geom = require("geom")
+
+local CASE = script.test_arg or "funnel"
+local ORDER_TICK = 60
+local HARD_LIMIT = 5400        -- ticks after the order before giving up (90 s)
+local DEADLOCK_STILL = 600     -- everyone motionless this long = deadlock
+local DONE_STILL = 60
+
+local CONTACT_GAP = 0.05       -- hulls touching
+local CROWD_GAP = 0.6          -- sprites visibly on top of each other
+local SLOT_RADIUS = 2.0        -- "reached its slot"
+
+local S = {tanks = {}, m = {}}
+
+-- ---------------------------------------------------------------- cases
+-- Each case returns {tanks = {{x, y, orientation, target = {x, y}?}, ...}, rocks = {...}?,
+-- one_call = {x, y}?}. Orientation 0 = north, 0.25 = east.
+local cases = {}
+
+-- The video's third order: five tanks sent to slots around a huge rock from one side.
+cases.funnel = function()
+  local slots = {{-3, -5.5}, {3.5, -5.5}, {7.5, 0}, {-7, 0.5}, {-4, 6}}
+  local starts = {{20, 13}, {25, 15}, {21, 18}, {26, 20}, {22, 23}}
+  local tanks = {}
+  local taken = {}
+  for _, s in ipairs(starts) do          -- greedy nearest free slot, to be fair to the mod
+    local best, best_d
+    for i, slot in ipairs(slots) do
+      if not taken[i] then
+        local d = (slot[1] - s[1]) ^ 2 + (slot[2] - s[2]) ^ 2
+        if not best_d or d < best_d then best, best_d = i, d end
+      end
+    end
+    taken[best] = true
+    tanks[#tanks + 1] = {s[1], s[2], 0.875, target = slots[best]}
+  end
+  return {
+    tanks = tanks,
+    rocks = {{"huge-rock", 0, 0}, {"big-rock", -3, 2}, {"big-rock", -1.5, 3.5}, {"big-rock", 1, 4}},
+  }
+end
+
+-- Five tanks, one destination, one give_order call (the API's own multi-vehicle form).
+cases.same_point = function()
+  local tanks = {}
+  for _, y in ipairs({-8, -4, 0, 4, 8}) do
+    tanks[#tanks + 1] = {-25, y, 0.25}
+  end
+  return {tanks = tanks, one_call = {10, 0}}
+end
+
+-- Two groups of three swap sides through each other in the same lanes.
+cases.head_on = function()
+  local tanks = {}
+  for _, y in ipairs({-5, 0, 5}) do
+    tanks[#tanks + 1] = {-22, y, 0.25, target = {22, y}}
+    tanks[#tanks + 1] = {22, y, 0.75, target = {-22, y}}
+  end
+  return {tanks = tanks}
+end
+
+-- A parked tank sits on the straight line two others must drive.
+cases.parked = function()
+  return {tanks = {
+    {0, 0, 0},
+    {-22, 0, 0.25, target = {22, 0}},
+    {-28, 0.5, 0.25, target = {28, 0.5}},
+  }}
+end
+
+-- Two groups cross at right angles at the same moment.
+cases.crossing = function()
+  local tanks = {}
+  for _, c in ipairs({-4.5, 0, 4.5}) do
+    tanks[#tanks + 1] = {c, -22, 0.5, target = {c, 22}}
+    tanks[#tanks + 1] = {-22, c, 0.25, target = {22, c}}
+  end
+  return {tanks = tanks}
+end
+
+-- Five tanks on a ring each drive to the point opposite: every path crosses the centre.
+cases.circle = function()
+  local tanks, n, r = {}, 5, 14
+  for i = 0, n - 1 do
+    local a = i / n * 2 * math.pi
+    local x, y = r * math.cos(a), r * math.sin(a)
+    tanks[#tanks + 1] = {x, y, (i / n + 0.75) % 1, target = {-x, -y}}
+  end
+  return {tanks = tanks}
+end
+
+-- Regroup at close quarters: five parked tanks 5 tiles apart re-form as a column beside them.
+-- Short moves, a lot of turning next to each other. The end of the video in miniature.
+cases.regroup = function()
+  local from = {{-5, -3}, {0, -3}, {5, -3}, {-2.5, 2}, {2.5, 2}}
+  local to = {{9, 8}, {9, -8}, {9, 0}, {9, 4}, {9, -4}}
+  local tanks = {}
+  for i = 1, 5 do
+    tanks[#tanks + 1] = {from[i][1], from[i][2], 0, target = to[i]}
+  end
+  return {tanks = tanks}
+end
+
+-- ---------------------------------------------------------------- helpers
+local function iface()
+  for _, name in ipairs({"rts_control", "vehicle-_-rts-control", "autodrive"}) do
+    if remote.interfaces[name] and remote.interfaces[name].give_order then return name end
+  end
+end
+
+local function mod_status(unit_number)
+  local ok, st = pcall(remote.call, S.iface, "get_order_status", unit_number)
+  if ok and st then return st end
+end
+
+local function bump(key, by) S.m[key] = (S.m[key] or 0) + (by or 1) end
+
+local function setup()
+  local def = cases[CASE]
+  if not def then error("unknown case " .. tostring(CASE)) end
+  def = def()
+  S.def = def
+  S.iface = iface()
+  if not S.iface then error("no rts-control remote interface with give_order") end
+
+  local surface = game.create_surface("lab")
+  surface.generate_with_lab_tiles = true
+  surface.always_day = true
+  surface.request_to_generate_chunks({0, 0}, 4)
+  surface.force_generate_chunk_requests()
+  S.surface = surface
+
+  for _, r in ipairs(def.rocks or {}) do
+    surface.create_entity{name = r[1], position = {r[2], r[3]}}
+  end
+
+  local cb = prototypes.entity["tank"].collision_box
+  S.hw = (cb.right_bottom.x - cb.left_top.x) / 2
+  S.hl = (cb.right_bottom.y - cb.left_top.y) / 2
+
+  local player = game.players[1]
+  for i, t in ipairs(def.tanks) do
+    local e = surface.create_entity{name = "tank", position = {t[1], t[2]}, force = "player"}
+    e.orientation = t[3] or 0
+    e.get_inventory(defines.inventory.fuel).insert{name = "rocket-fuel", count = 20}
+    if player then e.last_user = player end
+    local target = t.target or def.one_call
+    S.tanks[i] = {
+      entity = e, id = e.unit_number, index = i,
+      target = target and {x = target[1], y = target[2]} or nil,
+      still = 0, travel = 0,
+    }
+  end
+end
+
+local function give_orders()
+  local def = S.def
+  if def.one_call then
+    local list = {}
+    for _, t in ipairs(S.tanks) do list[#list + 1] = t.entity end
+    local ok, err = remote.call(S.iface, "give_order",
+      {vehicles = list, action = "move", target = {x = def.one_call[1], y = def.one_call[2]}})
+    if not ok then log("[sep] give_order failed: " .. tostring(err)) bump("order_failures") end
+  else
+    for _, t in ipairs(S.tanks) do
+      if t.target then
+        local ok, err = remote.call(S.iface, "give_order",
+          {vehicles = {t.entity}, action = "move", target = {x = t.target.x, y = t.target.y}})
+        if not ok then log("[sep] give_order failed: " .. tostring(err)) bump("order_failures") end
+      end
+    end
+  end
+end
+
+local trace = {"tick,index,x,y,orientation,speed,driving,dist_to_target"}
+local events = {"tick,index,kind,detail"}
+
+local function measure(tick)
+  local m = S.m
+  local hulls = {}
+  local all_done, all_still = true, true
+
+  for i, t in ipairs(S.tanks) do
+    local e = t.entity
+    if not e.valid then
+      bump("destroyed")
+      t.dead = true
+    end
+  end
+
+  for i, t in ipairs(S.tanks) do
+    if not t.dead then
+      local e = t.entity
+      local p, o, v = e.position, e.orientation, e.speed
+      hulls[i] = geom.hull(p, o, S.hw, S.hl)
+      if t.prev then
+        local dx, dy = p.x - t.prev.x, p.y - t.prev.y
+        local step = math.sqrt(dx * dx + dy * dy)
+        t.travel = t.travel + step
+        if step > (m.max_step or 0) then m.max_step = step end
+
+        -- A car cannot move farther in one tick than its speed. If it did, a script moved it.
+        -- (Heading can't be used for this: the mod rewrites orientation every tick, so the
+        -- heading a move was made on is not observable from here. Positions are 1/256 tile.)
+        local fastest = math.max(math.abs(v), math.abs(t.prev.v))
+        if step > fastest + 0.01 then
+          bump("teleport_ticks")
+          bump("teleport_distance", step)
+          if #events < 400 then
+            events[#events + 1] = string.format("%d,%d,teleport,step=%.4f v=%.4f v_prev=%.4f",
+              tick, i, step, v, t.prev.v)
+          end
+        end
+
+        if math.abs(v - t.prev.v) > 0.02 then bump("speed_jerks") end
+
+        local dv = v
+        if math.abs(dv) > 0.005 then
+          local sign = dv > 0 and 1 or -1
+          if t.gear and t.gear ~= sign then bump("gear_flips") end
+          t.gear = sign
+        end
+
+        local turn = (o - t.prev.o + 0.5) % 1 - 0.5
+        if math.abs(turn) > 0.002 then
+          local sign = turn > 0 and 1 or -1
+          if t.turn_sign and t.turn_sign ~= sign and (tick - (t.turn_tick or 0)) <= 30 then
+            bump("steer_flips")
+          end
+          t.turn_sign, t.turn_tick = sign, tick
+        end
+
+        if step < 0.002 and math.abs(turn) < 0.0005 then t.still = t.still + 1 else t.still = 0 end
+      end
+      t.prev = {x = p.x, y = p.y, o = o, v = v}
+
+      if t.target then
+        local st = mod_status(t.id)
+        t.driving = st and (st.is_driving or (st.action ~= "idle" and not st.arrived)) or false
+        t.dist = math.sqrt((p.x - t.target.x) ^ 2 + (p.y - t.target.y) ^ 2)
+        if t.driving then
+          all_done = false
+          t.done_tick = nil
+        elseif not t.done_tick then
+          t.done_tick = tick
+        end
+        if t.still < DONE_STILL then all_done = false end
+        if t.still < DEADLOCK_STILL then all_still = false end
+      end
+      if tick % 10 == 0 then
+        trace[#trace + 1] = string.format("%d,%d,%.3f,%.3f,%.4f,%.4f,%s,%.2f",
+          tick, i, p.x, p.y, o, v, tostring(t.driving or false), t.dist or -1)
+      end
+    end
+  end
+
+  local n = #S.tanks
+  for i = 1, n - 1 do
+    for j = i + 1, n do
+      if hulls[i] and hulls[j] then
+        local gap = geom.gap(hulls[i], hulls[j])
+        if not m.min_gap or gap < m.min_gap then m.min_gap = gap end
+        if gap < 0 then bump("overlap_pair_ticks") end
+        if gap < CONTACT_GAP then bump("contact_pair_ticks") end
+        if gap < CROWD_GAP then bump("crowd_pair_ticks") end
+      end
+    end
+  end
+  return all_done, all_still
+end
+
+local function finish(tick, reason)
+  local m = S.m
+  local lines = {}
+  local function put(k, v) lines[#lines + 1] = k .. " = " .. tostring(v) end
+  local function num(k, fmt) put(k, string.format(fmt or "%d", m[k] or 0)) end
+
+  local reached, stalled, last_done, far = 0, 0, 0, 0
+  local dists = {}
+  for _, t in ipairs(S.tanks) do
+    if t.target and not t.dead then
+      dists[#dists + 1] = string.format("%.1f", t.dist or -1)
+      if (t.dist or 99) <= SLOT_RADIUS then reached = reached + 1 else far = far + 1 end
+      if t.driving then stalled = stalled + 1 end
+      if t.done_tick and t.done_tick > last_done then last_done = t.done_tick end
+    end
+  end
+  -- final hull state
+  local final_overlaps, final_min = 0, math.huge
+  for i = 1, #S.tanks - 1 do
+    for j = i + 1, #S.tanks do
+      local a, b = S.tanks[i], S.tanks[j]
+      if not a.dead and not b.dead then
+        local gap = geom.gap(geom.hull(a.entity.position, a.entity.orientation, S.hw, S.hl),
+                             geom.hull(b.entity.position, b.entity.orientation, S.hw, S.hl))
+        if gap < 0 then final_overlaps = final_overlaps + 1 end
+        if gap < final_min then final_min = gap end
+      end
+    end
+  end
+
+  put("case", CASE)
+  put("ended", reason)
+  put("ticks_after_order", tick - ORDER_TICK)
+  put("seconds_until_all_done", reason == "all_done" and string.format("%.1f", (last_done - ORDER_TICK) / 60) or "never")
+  put("reached_slot", reached .. "/" .. (reached + far))
+  put("still_driving_at_end", stalled)
+  put("final_distances", table.concat(dists, " "))
+  put("min_hull_gap", string.format("%.3f", m.min_gap or -99))
+  put("final_min_hull_gap", string.format("%.3f", final_min))
+  put("final_overlapping_pairs", final_overlaps)
+  num("overlap_pair_ticks")
+  num("contact_pair_ticks")
+  num("crowd_pair_ticks")
+  num("teleport_ticks")
+  num("teleport_distance", "%.2f")
+  put("max_single_tick_step", string.format("%.3f", m.max_step or 0))
+  num("speed_jerks")
+  num("gear_flips")
+  num("steer_flips")
+  num("impact_hits")
+  num("impact_damage", "%.0f")
+  num("destroyed")
+  num("order_failures")
+
+  helpers.write_file("sep_" .. CASE .. ".txt", table.concat(lines, "\n") .. "\n", false)
+  helpers.write_file("trace_" .. CASE .. ".csv", table.concat(trace, "\n") .. "\n", false)
+  helpers.write_file("events_" .. CASE .. ".csv", table.concat(events, "\n") .. "\n", false)
+  script.finish_test(true)
+end
+
+script.on_event(defines.events.on_entity_damaged, function(event)
+  local e = event.entity
+  if e and e.valid and e.type == "car" and event.damage_type and event.damage_type.name == "impact" then
+    bump("impact_hits")
+    bump("impact_damage", event.final_damage_amount or 0)
+  end
+end)
+
+script.on_event(defines.events.on_tick, function(event)
+  local tick = event.tick
+  if tick == 2 then
+    setup()
+  elseif tick == ORDER_TICK then
+    give_orders()
+  elseif tick > ORDER_TICK then
+    local all_done, all_still = measure(tick)
+    if tick > ORDER_TICK + 120 then
+      if all_done then
+        finish(tick, "all_done")
+      elseif all_still then
+        finish(tick, "deadlock")
+      elseif tick >= ORDER_TICK + HARD_LIMIT then
+        finish(tick, "timeout")
+      end
+    end
+  end
+end)

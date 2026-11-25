@@ -1,0 +1,12 @@
+{
+  "name": "sep-harness",
+  "version": "0.0.1",
+  "title": "Separation test harness",
+  "author": "fork",
+  "factorio_version": "2.1",
+  "description": "Headless test scenarios for vehicle separation. Not for play.",
+  "dependencies": [
+    "base >= 2.1.0",
+    "? vehicle-_-rts-control"
+  ]
+}
