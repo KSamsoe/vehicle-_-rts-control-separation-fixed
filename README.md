@@ -1,3 +1,8 @@
+# [DEPRECATED] Improvements from this mod have been integrated into the original. Go download that instead!
+https://github.com/P1umbata/factorio-vehicle-_-rts-control
+
+https://mods.factorio.com/mod/vehicle-_-rts-control
+
 # Vehicle -_- RTS Control: Smooth Vehicle Separation Fixed
 
 A fork of the Factorio mod [Vehicle -_- RTS Control](https://mods.factorio.com/mod/vehicle-_-rts-control)
